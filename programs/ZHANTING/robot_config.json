@@ -3,9 +3,17 @@
     "active_project": "ZHANTING",
     "robots": {
         "robot_a": {
-            "host": "127.0.0.1",
+            "host": "192.168.0.244",
             "port": "9090",
             "robot_type": "robot_a",
+            "enabled": true,
+            "navigation_map": ""
+        },
+        "robot_b": {
+            "_comment": "右侧机台，仅双机台流程 zhanting_dual 使用。填好这台机器人的 rosbridge 后把 enabled 改为 true。默认关闭，避免启动时对一个还不存在的地址无限重连，把原来的单机台流程卡住。",
+            "host": "192.168.0.245",
+            "port": "9090",
+            "robot_type": "robot_b",
             "enabled": true,
             "navigation_map": ""
         }
@@ -22,6 +30,7 @@
     },
     "navigation_map": {
         "auto_set_on_connect": false,
+        "auto_set_localization": false,
         "wait_idle_timeout": 60,
         "service_timeout": 30,
         "skip_if_same": true
@@ -33,10 +42,10 @@
         "ZHANTING": {}
     },
     "plc": {
-        "_comment": "S7 连接 192.168.217.40:102，全部点位在 DB2。byte/bit 按现场 TIA 工程 DB2 布局填写：WMS_PLC（机器人输出 BOOL）占 0.0~1.0，PLC_WMS（机器人输入 INT）占 2~38。address 字段只是对照文本点表的逻辑点号，不参与寻址。rack=0/slot=1 待现场核对。",
+        "_comment": "S7 连接 192.168.0.40:102，全部点位在 DB2。byte/bit 按现场 TIA 工程 DB2 布局填写：WMS_PLC（机器人输出 BOOL）占 0.0~1.0，PLC_WMS（机器人输入 INT）占 2~38。address 字段只是对照文本点表的逻辑点号，不参与寻址。rack=0/slot=1 待现场核对。",
         "enabled": true,
         "protocol": "s7",
-        "host": "192.168.217.40",
+        "host": "192.168.0.40",
         "port": 102,
         "rack": 0,
         "slot": 1,
@@ -277,15 +286,199 @@
         },
         "io_timeout": 5
     },
+    "plc_devices": {
+        "_comment": "左侧机台两台仪器。调度不发初始化（位号 60=2），现场需先让设备处于就绪（位号 0=1）。Modbus 地址与范例脚本一致，0 和 60 就是保持寄存器号。",
+        "iso": {
+            "label": "全自动定容仪",
+            "enabled": true,
+            "protocol": "modbus_tcp",
+            "host": "192.168.0.100",
+            "port": 502,
+            "unit_id": 1,
+            "io_timeout": 3,
+            "points": {
+                "status": {
+                    "label": "设备单元状态",
+                    "address": 0,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "task_state": {
+                    "label": "任务运行状态",
+                    "address": 5,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "reagent": {
+                    "label": "定容试剂传感器",
+                    "address": 6,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "waste": {
+                    "label": "废液桶传感器",
+                    "address": 7,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "sample_echo": {
+                    "label": "本次定容样品编号",
+                    "address": 11,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "duration": {
+                    "label": "全过程定容时长",
+                    "address": 12,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "result": {
+                    "label": "流程结果",
+                    "address": 13,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "fail_reason": {
+                    "label": "定容失败原因",
+                    "address": 14,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "command": {
+                    "label": "设备运行信号",
+                    "address": 60,
+                    "type": "INT",
+                    "access": "write"
+                },
+                "sample_no": {
+                    "label": "样品编号",
+                    "address": 61,
+                    "type": "INT",
+                    "access": "write"
+                },
+                "bottle_color": {
+                    "label": "瓶子颜色",
+                    "address": 62,
+                    "type": "INT",
+                    "access": "write"
+                },
+                "bottle_size": {
+                    "label": "瓶子规格",
+                    "address": 63,
+                    "type": "INT",
+                    "access": "write"
+                },
+                "mix_count": {
+                    "label": "混匀次数",
+                    "address": 64,
+                    "type": "INT",
+                    "access": "write"
+                },
+                "mix_seconds": {
+                    "label": "混匀时长",
+                    "address": 65,
+                    "type": "INT",
+                    "access": "write"
+                },
+                "local_touch": {
+                    "label": "是否本机触屏",
+                    "address": 66,
+                    "type": "INT",
+                    "access": "write"
+                }
+            }
+        },
+        "titration": {
+            "label": "颜色滴定仪",
+            "enabled": true,
+            "protocol": "modbus_tcp",
+            "host": "192.168.0.101",
+            "port": 502,
+            "unit_id": 1,
+            "io_timeout": 3,
+            "points": {
+                "status": {
+                    "label": "设备单元状态",
+                    "address": 0,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "recipe_echo": {
+                    "label": "本次滴定配方",
+                    "address": 11,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "batch_echo": {
+                    "label": "本次滴定批次号",
+                    "address": 12,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "duration": {
+                    "label": "全过程滴定时长",
+                    "address": 13,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "result": {
+                    "label": "滴定结果",
+                    "address": 14,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "fail_reason": {
+                    "label": "滴定失败原因",
+                    "address": 15,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "volume_hi": {
+                    "label": "滴定消耗量高字",
+                    "address": 16,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "volume_lo": {
+                    "label": "滴定消耗量低字",
+                    "address": 17,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "command": {
+                    "label": "设备运行信号",
+                    "address": 60,
+                    "type": "INT",
+                    "access": "write"
+                },
+                "recipe": {
+                    "label": "配方号",
+                    "address": 61,
+                    "type": "INT",
+                    "access": "write"
+                },
+                "batch": {
+                    "label": "批次号",
+                    "address": 62,
+                    "type": "INT",
+                    "access": "write"
+                }
+            }
+        }
+    },
     "zhanting": {
         "_comment": "机械臂接口约定：POST task/extra_params；动作真正完成后返回 HTTP 200 与 {success:true}。运行控制打开 Mock 后，请求打到本机 mock_http_service。接真机时把 arm_url 改成机械臂的完整 http 地址。",
-        "arm_url": "http://127.0.0.1:18080/",
+        "arm_url": "http://192.168.0.80:8090/",
         "arm_response_mode": "completed",
         "arm_success_field": "success",
         "arm_success_value": true,
         "arm_tasks": {
             "load_to_opener": "load_bottle_to_opener",
+            "pour_bottle": "pour_bottle_to_cache_and_take_to_robot",
             "opener_to_robot": "take_bottle_to_robot",
+            "pour_to_cache": "pour_bottle_to_cache",
+            "place_before_robot": "take_bottle_to_robot",
             "bottle_to_closer": "load_bottle_to_closer",
             "closer_to_loading": "return_bottle_to_loading"
         }

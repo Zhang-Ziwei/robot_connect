@@ -1,0 +1,121 @@
+{
+  "id": "const_parse_box_steps",
+  "name": "解析搬箱结果",
+  "description": "从搬箱动作的返回里取出 has_box 和 gauge_count。有箱时把 remaining 设成表数，并清空已装工位和本轮放置数。",
+  "role": "subflow",
+  "enabled": false,
+  "start": "read_has_box",
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "read_has_box",
+      "type": "get_field",
+      "label": "取出是否有箱",
+      "params": {
+        "source": "last_return_params",
+        "paths": "has_box,hasBox",
+        "cast": "bool",
+        "default": false,
+        "var": "has_box"
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "read_count",
+      "type": "get_field",
+      "label": "取出表数量",
+      "params": {
+        "source": "last_return_params",
+        "paths": "gauge_count,gaugeCount",
+        "cast": "int",
+        "default": 0,
+        "var": "gauge_count"
+      },
+      "x": 40,
+      "y": 160
+    },
+    {
+      "id": "has_box",
+      "type": "condition",
+      "label": "箱子里有表?",
+      "params": {
+        "var": "has_box",
+        "op": "truthy",
+        "value": ""
+      },
+      "x": 40,
+      "y": 280
+    },
+    {
+      "id": "set_remaining",
+      "type": "set_variable",
+      "label": "剩余表数 = 箱内表数",
+      "params": {
+        "var": "remaining",
+        "op": "set",
+        "value": "{{gauge_count}}"
+      },
+      "x": 300,
+      "y": 280
+    },
+    {
+      "id": "clear_installed",
+      "type": "set_variable",
+      "label": "清空已装工位",
+      "params": {
+        "var": "installed_stations",
+        "op": "set",
+        "value": []
+      },
+      "x": 300,
+      "y": 400
+    },
+    {
+      "id": "clear_placed",
+      "type": "set_variable",
+      "label": "本轮放置数清零",
+      "params": {
+        "var": "placed_this_round",
+        "op": "set",
+        "value": 0
+      },
+      "x": 300,
+      "y": 520
+    }
+  ],
+  "edges": [
+    {
+      "id": "p1",
+      "source": "read_has_box",
+      "target": "read_count",
+      "when": "default"
+    },
+    {
+      "id": "p2",
+      "source": "read_count",
+      "target": "has_box",
+      "when": "default"
+    },
+    {
+      "id": "p3",
+      "source": "has_box",
+      "target": "set_remaining",
+      "when": "true"
+    },
+    {
+      "id": "p4",
+      "source": "set_remaining",
+      "target": "clear_installed",
+      "when": "default"
+    },
+    {
+      "id": "p5",
+      "source": "clear_installed",
+      "target": "clear_placed",
+      "when": "default"
+    }
+  ]
+}

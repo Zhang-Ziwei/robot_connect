@@ -17,7 +17,7 @@
 | 等待外部命令 | `SignalBus`（HTTP 整包 params 注入上下文） |
 | 解析取放位置 `kaiao_bind_locations` | `_parse_box_location` / `_same_level_movement` |
 | 解析分拣任务 `kaiao_bind_component_jobs` | `_parse_component_jobs`，摊成逐件队列 |
-| 取下一件零件 `kaiao_next_component` | 从队列弹出一件，写入 `pick_nav` / `put_nav` 等 |
+| 取下一件零件 | 通用「取列表项」：从 `component_queue` 按 `piece_index` 取出一件并展开，写入 `pick_nav` / `put_nav` 等 |
 | 导航到点位 | `KAIAOHandler._navigate()`（含走廊中间点、离架后 `adjust_pose`、失败重试） |
 | 发送操作动作 | `send_task_action()` + `_pick_box_task()` + 货架重量/持箱状态维护 |
 
@@ -238,7 +238,7 @@ HTTP 字段进上下文后可直接引用，例如：
 | **导航到点位** `kaiao_navigate` | 走廊中间点与离架后校正都内部自动处理 | `area`、`skip_if_at_pose`、`mode`、`mid_send`、`on_leave_shelf`、`adjust_area`、`adjust_shelf_level` |
 | **解析取放位置** `kaiao_bind_locations` | 把命令里的位置对象解析成 `pick_nav` 等 | `source_pick` / `source_put`（默认 `{{box_initial_area}}` / `{{box_target_area}}`），以及各输出变量名 |
 | **解析分拣任务** `kaiao_bind_component_jobs` | 把 params 摊成「一件一格」队列 | `source_jobs`（默认 `{{jobs}}`） |
-| **取下一件零件** `kaiao_next_component` | 弹出一件，写入 `pick_nav` / `put_nav` / `has_piece` | 队列取尽时 `has_piece=false`，仍返回成功，后面接条件节点 |
+| **取下一件零件** `list_get` | 从 `component_queue` 弹出一件，写入 `pick_nav` / `put_nav` / `has_piece` | 队列取尽时 `has_piece=false`，仍返回成功，后面接条件节点 |
 
 导航之所以没并进通用节点，是因为走廊中间点策略和离架校正这些参数在别的项目
 没有对应概念，硬凑成同一个 `navigate` 只会让两边都难用。反过来，KAIAO 面板上

@@ -70,6 +70,52 @@ class TestZhantingLifecycle(unittest.TestCase):
         self.handler._engine_thread.join(timeout=2)
         self.assertFalse(self.handler._engine_thread.is_alive())
 
+    def test_waiting_step_prints_on_main_console(self):
+        import io
+        from contextlib import redirect_stdout
+
+        from core.flow_engine import NodeRecord
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self._begin()
+            self._waiting()
+        text = buf.getvalue()
+        self.assertIn("▶", text)
+        self.assertIn("等待命令 ZHANTING_LOADED", text)
+        with redirect_stdout(io.StringIO()) as skipped:
+            self.handler._on_node_event("op", "running", NodeRecord(
+                "op", "send_operation", "操作：分液", "running",
+            ))
+        self.assertEqual(skipped.getvalue(), "")
+
+    def test_repeated_wait_steps_print_once_until_heartbeat(self):
+        import io
+        from contextlib import redirect_stdout
+
+        from core.flow_engine import NodeRecord
+
+        delay = NodeRecord("pause", "delay", "稍等再看开盖是否完成", "running", "等待 0.2s 完成")
+        done = NodeRecord("pause", "delay", "稍等再看开盖是否完成", "success", "等待 0.2s 完成")
+        ask = NodeRecord("wait_left", "condition", "开盖取料完成了吗", "running", "")
+        with redirect_stdout(io.StringIO()) as first:
+            self.handler._on_node_event("pause", "running", delay)
+            self.handler._on_node_event("pause", "success", done)
+            self.handler._on_node_event("wait_left", "running", ask)
+        self.assertEqual(first.getvalue().count("▶"), 2)
+        self.assertEqual(first.getvalue().count("✓"), 1)
+        with redirect_stdout(io.StringIO()) as quiet:
+            self.handler._on_node_event("pause", "running", delay)
+            self.handler._on_node_event("pause", "success", done)
+            self.handler._on_node_event("wait_left", "running", ask)
+        self.assertEqual(quiet.getvalue(), "")
+        self.handler._quiet_beat -= self.handler._QUIET_REFRESH_SECONDS
+        with redirect_stdout(io.StringIO()) as beat:
+            self.handler._on_node_event("wait_left", "running", ask)
+        self.assertIn("\r", beat.getvalue())
+        self.assertIn("已等待", beat.getvalue())
+        self.assertNotIn("\n", beat.getvalue())
+
     def test_constructor_is_lazy_and_loaded_requires_current_waiter(self):
         self.prepare.assert_not_called()
         self.assertFalse(self.handler.handle_loaded({})["success"])

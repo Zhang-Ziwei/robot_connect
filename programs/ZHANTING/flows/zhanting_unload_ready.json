@@ -1,0 +1,450 @@
+{
+  "id": "zhanting_unload_ready",
+  "name": "先取先完成的那一瓶",
+  "description": "定容和滴定都已经启动后调用。每隔 2 秒看两台仪器的位号 0：谁先到 3，机器人就先取谁，取走后再把该仪器位号 60 写成 0。两瓶都取走才结束。约 2 小时还没齐就失败。急停（4）和报警（5）不会当成完成。",
+  "version": 1,
+  "enabled": false,
+  "start": "init_iso",
+  "context_vars": {},
+  "role": "subflow",
+  "nodes": [
+    {
+      "id": "init_iso",
+      "type": "set_variable",
+      "label": "定容瓶尚未取走",
+      "params": {
+        "var": "iso_taken",
+        "op": "set",
+        "value": 0
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "init_tit",
+      "type": "set_variable",
+      "label": "滴定瓶尚未取走",
+      "params": {
+        "var": "tit_taken",
+        "op": "set",
+        "value": 0
+      },
+      "x": 40,
+      "y": 150
+    },
+    {
+      "id": "init_n",
+      "type": "set_variable",
+      "label": "已取走数量清零",
+      "params": {
+        "var": "taken_count",
+        "op": "set",
+        "value": 0
+      },
+      "x": 40,
+      "y": 260
+    },
+    {
+      "id": "init_loop",
+      "type": "set_variable",
+      "label": "等待次数清零",
+      "params": {
+        "var": "loop_count",
+        "op": "set",
+        "value": 0
+      },
+      "x": 40,
+      "y": 370
+    },
+    {
+      "id": "read_iso",
+      "type": "plc_read",
+      "label": "读定容仪状态",
+      "params": {
+        "device": "iso",
+        "point": "status",
+        "variable": "iso_state",
+        "dryrun_value": 3
+      },
+      "x": 40,
+      "y": 480
+    },
+    {
+      "id": "skip_iso",
+      "type": "condition",
+      "label": "定容瓶已经取过?",
+      "params": {
+        "var": "iso_taken",
+        "op": "==",
+        "value": 1
+      },
+      "x": 300,
+      "y": 480
+    },
+    {
+      "id": "iso_done",
+      "type": "condition",
+      "label": "定容仪已完成?",
+      "params": {
+        "var": "iso_state",
+        "op": "==",
+        "value": 3
+      },
+      "x": 560,
+      "y": 480
+    },
+    {
+      "id": "place_titrator",
+      "type": "send_operation",
+      "label": "操作：从定容仪取走烧杯",
+      "params": {
+        "robot_id": "robot_a",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "place_titrator",
+        "timeout": 1200
+      },
+      "x": 820,
+      "y": 360
+    },
+    {
+      "id": "reset_iso",
+      "type": "sub_flow",
+      "label": "定容仪复位",
+      "params": {
+        "flow": "zhanting_iso_reset"
+      },
+      "x": 820,
+      "y": 480
+    },
+    {
+      "id": "mark_iso",
+      "type": "set_variable",
+      "label": "记下定容瓶已取走",
+      "params": {
+        "var": "iso_taken",
+        "op": "set",
+        "value": 1
+      },
+      "x": 820,
+      "y": 600
+    },
+    {
+      "id": "add_iso",
+      "type": "set_variable",
+      "label": "已取走数量 +1",
+      "params": {
+        "var": "taken_count",
+        "op": "add",
+        "value": 1
+      },
+      "x": 820,
+      "y": 720
+    },
+    {
+      "id": "read_tit",
+      "type": "plc_read",
+      "label": "读滴定仪状态",
+      "params": {
+        "device": "titration",
+        "point": "status",
+        "variable": "tit_state",
+        "dryrun_value": 3
+      },
+      "x": 300,
+      "y": 860
+    },
+    {
+      "id": "skip_tit",
+      "type": "condition",
+      "label": "滴定瓶已经取过?",
+      "params": {
+        "var": "tit_taken",
+        "op": "==",
+        "value": 1
+      },
+      "x": 560,
+      "y": 860
+    },
+    {
+      "id": "tit_done",
+      "type": "condition",
+      "label": "滴定仪已完成?",
+      "params": {
+        "var": "tit_state",
+        "op": "==",
+        "value": 3
+      },
+      "x": 820,
+      "y": 860
+    },
+    {
+      "id": "place_beaker",
+      "type": "send_operation",
+      "label": "操作：从滴定仪取走滴定瓶",
+      "params": {
+        "robot_id": "robot_a",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "place_beaker",
+        "timeout": 1200
+      },
+      "x": 1080,
+      "y": 740
+    },
+    {
+      "id": "reset_tit",
+      "type": "sub_flow",
+      "label": "滴定仪复位",
+      "params": {
+        "flow": "zhanting_titration_reset"
+      },
+      "x": 1080,
+      "y": 860
+    },
+    {
+      "id": "mark_tit",
+      "type": "set_variable",
+      "label": "记下滴定瓶已取走",
+      "params": {
+        "var": "tit_taken",
+        "op": "set",
+        "value": 1
+      },
+      "x": 1080,
+      "y": 980
+    },
+    {
+      "id": "add_tit",
+      "type": "set_variable",
+      "label": "已取走数量 +1",
+      "params": {
+        "var": "taken_count",
+        "op": "add",
+        "value": 1
+      },
+      "x": 1080,
+      "y": 1100
+    },
+    {
+      "id": "both_done",
+      "type": "condition",
+      "label": "两瓶都已取走?",
+      "params": {
+        "var": "taken_count",
+        "op": ">=",
+        "value": 2
+      },
+      "x": 560,
+      "y": 1100
+    },
+    {
+      "id": "add_loop",
+      "type": "set_variable",
+      "label": "等待次数 +1",
+      "params": {
+        "var": "loop_count",
+        "op": "add",
+        "value": 1
+      },
+      "x": 300,
+      "y": 1240
+    },
+    {
+      "id": "timed_out",
+      "type": "condition",
+      "label": "等待超过约 2 小时?",
+      "params": {
+        "var": "loop_count",
+        "op": ">",
+        "value": 3600
+      },
+      "x": 560,
+      "y": 1240
+    },
+    {
+      "id": "wait_timeout",
+      "type": "fail_flow",
+      "label": "定容或滴定等待超时",
+      "params": {
+        "message": "定容或滴定等待超过约 2 小时"
+      },
+      "x": 820,
+      "y": 1240
+    },
+    {
+      "id": "wait_again",
+      "type": "delay",
+      "label": "两台仪器都还没完成",
+      "params": {
+        "seconds": 5
+      },
+      "x": 300,
+      "y": 1380
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_init_iso_init_tit_success",
+      "source": "init_iso",
+      "target": "init_tit",
+      "when": "success"
+    },
+    {
+      "id": "e_init_tit_init_n_success",
+      "source": "init_tit",
+      "target": "init_n",
+      "when": "success"
+    },
+    {
+      "id": "e_init_n_init_loop_success",
+      "source": "init_n",
+      "target": "init_loop",
+      "when": "success"
+    },
+    {
+      "id": "e_init_loop_read_iso_success",
+      "source": "init_loop",
+      "target": "read_iso",
+      "when": "success"
+    },
+    {
+      "id": "e_read_iso_skip_iso_success",
+      "source": "read_iso",
+      "target": "skip_iso",
+      "when": "success"
+    },
+    {
+      "id": "e_skip_iso_read_tit_true",
+      "source": "skip_iso",
+      "target": "read_tit",
+      "when": "true"
+    },
+    {
+      "id": "e_skip_iso_iso_done_false",
+      "source": "skip_iso",
+      "target": "iso_done",
+      "when": "false"
+    },
+    {
+      "id": "e_iso_done_pick_beaker_true",
+      "source": "iso_done",
+      "target": "place_titrator",
+      "when": "true"
+    },
+    {
+      "id": "e_iso_done_read_tit_false",
+      "source": "iso_done",
+      "target": "read_tit",
+      "when": "false"
+    },
+    {
+      "id": "e_pick_beaker_reset_iso_success",
+      "source": "place_titrator",
+      "target": "reset_iso",
+      "when": "success"
+    },
+    {
+      "id": "e_reset_iso_mark_iso_success",
+      "source": "reset_iso",
+      "target": "mark_iso",
+      "when": "success"
+    },
+    {
+      "id": "e_mark_iso_add_iso_success",
+      "source": "mark_iso",
+      "target": "add_iso",
+      "when": "success"
+    },
+    {
+      "id": "e_add_iso_read_tit_success",
+      "source": "add_iso",
+      "target": "read_tit",
+      "when": "success"
+    },
+    {
+      "id": "e_read_tit_skip_tit_success",
+      "source": "read_tit",
+      "target": "skip_tit",
+      "when": "success"
+    },
+    {
+      "id": "e_skip_tit_both_done_true",
+      "source": "skip_tit",
+      "target": "both_done",
+      "when": "true"
+    },
+    {
+      "id": "e_skip_tit_tit_done_false",
+      "source": "skip_tit",
+      "target": "tit_done",
+      "when": "false"
+    },
+    {
+      "id": "e_tit_done_pick_titrator_true",
+      "source": "tit_done",
+      "target": "place_beaker",
+      "when": "true"
+    },
+    {
+      "id": "e_tit_done_both_done_false",
+      "source": "tit_done",
+      "target": "both_done",
+      "when": "false"
+    },
+    {
+      "id": "e_pick_titrator_reset_tit_success",
+      "source": "place_beaker",
+      "target": "reset_tit",
+      "when": "success"
+    },
+    {
+      "id": "e_reset_tit_mark_tit_success",
+      "source": "reset_tit",
+      "target": "mark_tit",
+      "when": "success"
+    },
+    {
+      "id": "e_mark_tit_add_tit_success",
+      "source": "mark_tit",
+      "target": "add_tit",
+      "when": "success"
+    },
+    {
+      "id": "e_add_tit_both_done_success",
+      "source": "add_tit",
+      "target": "both_done",
+      "when": "success"
+    },
+    {
+      "id": "e_both_done_add_loop_false",
+      "source": "both_done",
+      "target": "add_loop",
+      "when": "false"
+    },
+    {
+      "id": "e_add_loop_timed_out_success",
+      "source": "add_loop",
+      "target": "timed_out",
+      "when": "success"
+    },
+    {
+      "id": "e_timed_out_wait_timeout_true",
+      "source": "timed_out",
+      "target": "wait_timeout",
+      "when": "true"
+    },
+    {
+      "id": "e_timed_out_wait_again_false",
+      "source": "timed_out",
+      "target": "wait_again",
+      "when": "false"
+    },
+    {
+      "id": "e_wait_again_read_iso_default",
+      "source": "wait_again",
+      "target": "read_iso",
+      "when": "default"
+    }
+  ]
+}

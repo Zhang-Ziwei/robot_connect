@@ -21,9 +21,9 @@
 4. 检定系统空闲（`isRunning=false` 且 `isPendingConfirm=false`）时，从 live.stations 里选 `待装表` 工位  
 5. 装表：见下方「装表：三张图分层」，整段编排都在图上，不用改 Python  
 6. 请求启动检定；等 `end_notify`  
-   - `isLeak`：全部工位重装再 `start`  
+   - `isLeak`：子流程 `const_reinstall_all` 逐工位拆下再装上，再 `start`  
    - `isNormal=false` 且未泄漏：等 `isPendingConfirm` 变 false，再 `start`  
-   - 正常：按 `stationDetails.isPassed` 拆表回后部  
+   - 正常：子流程 `const_uninstall_all` 按 `stationDetails.isPassed` 逐工位拆表  
 7. 箱内还有未放的表 → 回到第 4 步（例如 4 块表只有 3 个工位）  
 8. 下料货架 `put_down_box` → 搬箱等待区 → 全部工位 `待装表` 后再去来料货架
 
@@ -32,18 +32,30 @@
 装表这段原先整块封装在 `station_logic.install_station()` 里，图上只有一个方块，
 想调顺序、加一步、改重插次数都得改 Python。现在编排搬到了图上，分三层：
 
-只有 `const_main` 是**入口流程**（`PROCESS_BEGINS` 跑的就是它），另外三张是**子流程**，
+只有 `const_main` 是**入口流程**（`PROCESS_BEGINS` 跑的就是它），其余都是**子流程**，
 在 JSON 里用 `"role": "subflow"` 标着。子流程没有自己的启动入口，不参与"现场只能激活一份"
 的判断，编辑器里它们的激活开关是禁用的、下拉框里标「子流程」。
 新增子流程时记得带上这个字段，否则会被当成第二个入口，主流程启动时会报
 "同时激活了多份流程"。
 
+主循环 `const_main` 本身也按阶段拆成了 5 个子流程，主图只剩 7 块、两条循环
+（箱里还有表就回去继续装，一箱做完回去取下一箱），从上往下读就是整个检定周期。
+全部图的流向都是上→下。
+
 | 流程图 | 管什么 | 想改什么就打开它 |
 |---|---|---|
-| `const_main` | 主循环（30 个节点，装表这里仍是一个块）· **入口** | 搬箱、选工位、检定启停的整体顺序 |
+| `const_main` | 主循环，7 块，各阶段的先后与循环 · **入口** | 阶段顺序、什么时候回去继续装 / 取下一箱 |
+| `const_connect` | 连 MQTT、等检定系统绑定、上报待机 | 连不上时等几秒重连 |
+| `const_fetch_box` | 等人工复位 → 导航到来料货架 → 等 PLC → 搬箱、解析表数 | 无箱时隔多久再搬、搬箱失败怎么处理 |
+| `const_fill_stations` | 检定系统空闲时逐个选工位装表 | 没空工位时等多久、什么时候放弃去下料 |
+| `const_run_and_uninstall` | 请求检定、等结束；泄漏重装、正常拆表、异常等人工确认 | 各种检定结局的处理 |
+| `const_unload_box` | 放下空箱、去等待区、等工位全空 | 下料的位置与顺序 |
+| `const_draft` | 从主图挪出来的未接线草稿，没有任何流程调用 | 用不上可以整张删掉 |
 | `const_install_station` | 单工位：重插循环 + 三种结局收尾 | 重插几次、超次数怎么处理、什么时候呼人工 |
 | `const_install_once` | 装一次表的完整步骤 | 让位/合龙的时机、等龙门架几秒、装表前后加步骤 |
 | `const_uninstall_once` | 拆一次表的完整步骤 | 拆表的让位/合龙时机、前后加步骤 |
+| `const_reinstall_all` | 泄漏后逐工位重装 | 先拆再装的顺序、装不上时是否中止 |
+| `const_uninstall_all` | 按合格/不合格逐工位拆表 | 拆完是否清空已装清单 |
 
 在编辑器里选中「装表并等识别/检漏」这个块，属性面板上有 **✎ 打开子流程** 按钮，点了直接进去改。
 
@@ -76,15 +88,15 @@ ConST 专有节点只剩上位机 MQTT 往来和记账（让位/合龙、取表�
 - **等龙门架的 3 秒是图上的「延时等待」节点**，不再是 `ConstTimeout.GANTRY_WAIT` 常量，直接改节点参数即可。
 - **重插次数是 `chk_retry` 节点的比较值**（默认 `install_attempt < 2`，即最多试 3 次），
   计数用「设置变量」的 `add` 运算。
-- **每种结局都要走到「料箱表数 -1」。** 成功、呼人工、超次数拆回三条路都得汇到 `const_consume_gauge`，
-  否则 `remaining` 不减，主图的装表循环退不出来。保存时会自动检查这一点并给出警告。
+- **每种结局都要走到「料箱表数 -1」。** 这一步是「设置变量」：`remaining` 做 `sub 1`，下限 0。
+  成功、呼人工、超次数拆回三条路都得汇到它，否则 `remaining` 不减，主图的装表循环退不出来。
+  记为已装表是「修改列表」往 `installed_stations` 追加。保存时仍会检查这条路并给出警告。
 
 底层能力没动：机器人动作仍在 `robot_ops.py`，上位机 MQTT 协议仍在 `calsys_ops.py`，
 图节点只负责把参数翻译成对它们的一次调用。
 
-`station_logic.py` 保留着 `install_once` / `uninstall_once` / `install_station`
-（`reinstall_all`、`uninstall_all` 还在用，旧流程图也还能跑），
-但 `const_install_station` 这个整块节点已不在编辑器面板上，不建议再用。
+`station_logic.py` 里的整块函数仍留给旧节点（编辑器面板上已隐藏），
+当前主流程的装表、重装、拆表都走上面的子流程。
 
 ## ROS Service 约定（`/robot_task`）
 

@@ -305,3 +305,6 @@ SERVICE_OPTIONS = ["robot_task", "robot_task_geely"]
 
 #: 本项目实现了哪些通用节点
 COMMON_NODES = ["navigate", "send_operation", "update_step"]
+
+# 已改成内置块。处理函数留着，现场旧图还能跑。
+HIDDEN_NODE_TYPES = ["find_slot", "abort_flow"]

@@ -1,10 +1,14 @@
 {
   "id": "const_uninstall_once",
   "name": "拆一次表（让位→拆表→合龙）",
-  "description": "一次拆表的完整步骤：上报状态 → 上位机让位 → 机器人拆表 → 合龙。发给机器人的 extra_params 取自上下文变量 uninstall_extra，调用前用「设置变量」写好：重插前拆填 {\"reinstall\": true}，按检定结果拆回填 {\"is_passed\": true/false}。结果写入 uninstall_result：ok / human（表掉了或上位机要人工）/ fail。",
+  "description": "拆一次表：上位机让位 → 机器人拆表 → 上位机合龙。机器人拆表回传失败时先等人工复位，再重试这一次拆表，不把本工位记成失败、也不进入下一工位。表掉了记 uninstall_result=human，外层据此呼人工。",
   "role": "subflow",
   "enabled": false,
   "start": "set_live_un",
+  "layout": {
+    "direction": "TB"
+  },
+  "context_vars": {},
   "nodes": [
     {
       "id": "set_live_un",
@@ -14,8 +18,8 @@
         "status": "拆表",
         "station_seq": "{{station_seq}}"
       },
-      "x": 60,
-      "y": 200
+      "x": 40,
+      "y": 40
     },
     {
       "id": "un_free",
@@ -24,23 +28,23 @@
       "params": {
         "action": "0"
       },
-      "x": 280,
-      "y": 200
+      "x": 40,
+      "y": 160
     },
     {
       "id": "do_uninstall",
       "type": "send_operation",
       "label": "机器人拆表",
       "params": {
-        "call_type": "service",
+        "call_type": "action",
         "service": "robot_task",
         "task": "uninstall_gauge",
         "area": "{{station_pose}}",
         "extra_params": "{{uninstall_extra}}",
         "timeout": 1200
       },
-      "x": 500,
-      "y": 200
+      "x": 40,
+      "y": 280
     },
     {
       "id": "chk_dropped",
@@ -51,8 +55,8 @@
         "op": "truthy",
         "value": ""
       },
-      "x": 720,
-      "y": 200
+      "x": 40,
+      "y": 400
     },
     {
       "id": "un_close",
@@ -61,8 +65,8 @@
       "params": {
         "action": "1"
       },
-      "x": 940,
-      "y": 120
+      "x": 280,
+      "y": 520
     },
     {
       "id": "r_ok",
@@ -73,8 +77,8 @@
         "op": "set",
         "value": "ok"
       },
-      "x": 1160,
-      "y": 120
+      "x": 280,
+      "y": 640
     },
     {
       "id": "r_human",
@@ -85,20 +89,20 @@
         "op": "set",
         "value": "human"
       },
-      "x": 940,
-      "y": 300
+      "x": 40,
+      "y": 640
     },
     {
-      "id": "r_fail",
-      "type": "set_variable",
-      "label": "结果：拆表失败",
+      "id": "wait_reset_do_uninstall",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
       "params": {
-        "var": "uninstall_result",
-        "op": "set",
-        "value": "fail"
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
       },
-      "x": 1160,
-      "y": 420
+      "x": 280,
+      "y": 280
     }
   ],
   "edges": [
@@ -153,9 +157,14 @@
     {
       "id": "e10",
       "source": "do_uninstall",
-      "target": "r_fail",
+      "target": "wait_reset_do_uninstall",
       "when": "failure"
+    },
+    {
+      "id": "e_wait_uninstall",
+      "source": "wait_reset_do_uninstall",
+      "target": "do_uninstall",
+      "when": "success"
     }
-  ],
-  "context_vars": {}
+  ]
 }

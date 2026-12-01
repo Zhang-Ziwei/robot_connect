@@ -1,0 +1,305 @@
+{
+  "id": "zhongliang_place",
+  "name": "放置一轮",
+  "description": "A 点已经没有物料。通知上位机结束，有 D 点就去 D 点先放 100ml 再放 200ml；没有 D 点记空闲。然后有 C 点就去 C 点，通知料箱已满并放剩余 100ml；没有 C 点则回 home，等 5 分钟，去充电。本轮结束清空后部暂存。",
+  "version": 1,
+  "enabled": false,
+  "role": "subflow",
+  "start": "http_end",
+  "nodes": [
+    {
+      "id": "http_end",
+      "type": "send_http",
+      "label": "上位机：结束指令",
+      "params": {
+        "url": "{{upper_url}}",
+        "method": "POST",
+        "body": {
+          "event": "end_command"
+        },
+        "timeout": 30,
+        "success_field": "success",
+        "success_value": true,
+        "response_mode": "completed",
+        "result_var": "end_reply"
+      },
+      "x": 280,
+      "y": 40
+    },
+    {
+      "id": "scan_places",
+      "type": "noop",
+      "label": "遍历所有放置点",
+      "params": {},
+      "x": 280,
+      "y": 170
+    },
+    {
+      "id": "has_d",
+      "type": "condition",
+      "label": "有D点位",
+      "params": {
+        "var": "d_points",
+        "op": "truthy"
+      },
+      "x": 280,
+      "y": 300
+    },
+    {
+      "id": "nav_d",
+      "type": "navigate",
+      "label": "导航：到 D 点",
+      "params": {
+        "pose": "D",
+        "skip_if_at_pose": true,
+        "timeout": 180
+      },
+      "x": 40,
+      "y": 440
+    },
+    {
+      "id": "d100",
+      "type": "sub_flow",
+      "label": "子流程：D点100ml",
+      "params": {
+        "flow": "zhongliang_d_100"
+      },
+      "x": 40,
+      "y": 570
+    },
+    {
+      "id": "d200",
+      "type": "sub_flow",
+      "label": "子流程：D点200ml",
+      "params": {
+        "flow": "zhongliang_d_200"
+      },
+      "x": 40,
+      "y": 700
+    },
+    {
+      "id": "idle",
+      "type": "update_step",
+      "label": "状态机：空闲",
+      "params": {
+        "step": "空闲",
+        "message": "没有 D 点"
+      },
+      "x": 520,
+      "y": 440
+    },
+    {
+      "id": "has_c",
+      "type": "condition",
+      "label": "有C点位",
+      "params": {
+        "var": "c_points",
+        "op": "truthy"
+      },
+      "x": 280,
+      "y": 840
+    },
+    {
+      "id": "nav_c",
+      "type": "navigate",
+      "label": "导航：到 C 点",
+      "params": {
+        "pose": "C",
+        "skip_if_at_pose": true,
+        "timeout": 180
+      },
+      "x": 40,
+      "y": 980
+    },
+    {
+      "id": "http_full",
+      "type": "send_http",
+      "label": "上位机：C点料箱已满",
+      "params": {
+        "url": "{{upper_url}}",
+        "method": "POST",
+        "body": {
+          "event": "c_bin_full",
+          "pose": "C"
+        },
+        "timeout": 30,
+        "success_field": "success",
+        "success_value": true,
+        "response_mode": "completed",
+        "result_var": "c_full_reply"
+      },
+      "x": 40,
+      "y": 1110
+    },
+    {
+      "id": "c100",
+      "type": "sub_flow",
+      "label": "子流程：C点100ml",
+      "params": {
+        "flow": "zhongliang_c_100"
+      },
+      "x": 40,
+      "y": 1240
+    },
+    {
+      "id": "nav_home",
+      "type": "navigate",
+      "label": "导航：到 home 点",
+      "params": {
+        "pose": "home",
+        "skip_if_at_pose": true,
+        "timeout": 180
+      },
+      "x": 520,
+      "y": 980
+    },
+    {
+      "id": "wait5",
+      "type": "delay",
+      "label": "等待5分钟",
+      "params": {
+        "seconds": 300,
+        "skip_in_dryrun": true
+      },
+      "x": 520,
+      "y": 1110
+    },
+    {
+      "id": "nav_charge",
+      "type": "navigate",
+      "label": "导航：到充电点",
+      "params": {
+        "pose": "charge",
+        "skip_if_at_pose": true,
+        "timeout": 180
+      },
+      "x": 520,
+      "y": 1240
+    },
+    {
+      "id": "charging",
+      "type": "update_step",
+      "label": "状态机：充电/空闲",
+      "params": {
+        "step": "充电",
+        "message": "充电/空闲"
+      },
+      "x": 520,
+      "y": 1370
+    },
+    {
+      "id": "clear",
+      "type": "rear_buffer",
+      "label": "清空后部暂存",
+      "params": {
+        "action": "clear"
+      },
+      "x": 280,
+      "y": 1520
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_end",
+      "source": "http_end",
+      "target": "scan_places",
+      "when": "success"
+    },
+    {
+      "id": "e_scan",
+      "source": "scan_places",
+      "target": "has_d",
+      "when": "default"
+    },
+    {
+      "id": "e_d_yes",
+      "source": "has_d",
+      "target": "nav_d",
+      "when": "true"
+    },
+    {
+      "id": "e_nav_d",
+      "source": "nav_d",
+      "target": "d100",
+      "when": "success"
+    },
+    {
+      "id": "e_d100",
+      "source": "d100",
+      "target": "d200",
+      "when": "success"
+    },
+    {
+      "id": "e_d200",
+      "source": "d200",
+      "target": "has_c",
+      "when": "success"
+    },
+    {
+      "id": "e_d_no",
+      "source": "has_d",
+      "target": "idle",
+      "when": "false"
+    },
+    {
+      "id": "e_idle",
+      "source": "idle",
+      "target": "has_c",
+      "when": "default"
+    },
+    {
+      "id": "e_c_yes",
+      "source": "has_c",
+      "target": "nav_c",
+      "when": "true"
+    },
+    {
+      "id": "e_nav_c",
+      "source": "nav_c",
+      "target": "http_full",
+      "when": "success"
+    },
+    {
+      "id": "e_full",
+      "source": "http_full",
+      "target": "c100",
+      "when": "success"
+    },
+    {
+      "id": "e_c100",
+      "source": "c100",
+      "target": "clear",
+      "when": "success"
+    },
+    {
+      "id": "e_c_no",
+      "source": "has_c",
+      "target": "nav_home",
+      "when": "false"
+    },
+    {
+      "id": "e_home",
+      "source": "nav_home",
+      "target": "wait5",
+      "when": "success"
+    },
+    {
+      "id": "e_wait",
+      "source": "wait5",
+      "target": "nav_charge",
+      "when": "success"
+    },
+    {
+      "id": "e_charge",
+      "source": "nav_charge",
+      "target": "charging",
+      "when": "success"
+    },
+    {
+      "id": "e_charging",
+      "source": "charging",
+      "target": "clear",
+      "when": "default"
+    }
+  ]
+}

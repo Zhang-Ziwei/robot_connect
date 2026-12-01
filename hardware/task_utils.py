@@ -251,7 +251,43 @@ def send_task_action(
         poll_interval=poll_interval,
     )
 
-    return _to_task_result(action_result)
+    result = _to_task_result(action_result)
+    print_operation_reply("action", str(task or ""), result.raw or {
+        "succeeded": result.succeeded,
+        "error_msg": result.error_msg,
+        "return_params": result.return_params,
+        "goal_id": result.goal_id,
+        "status_code": result.status_code,
+    })
+    return result
+
+
+def _expand_json_fields(value: Any) -> Any:
+    """把回传里嵌套的 JSON 字符串展开，主程序输出里能直接看到字段。"""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("return_params", "extra_params", "current_params") and isinstance(item, str):
+                try:
+                    out[key] = json.loads(item)
+                    continue
+                except (TypeError, ValueError):
+                    pass
+            out[key] = _expand_json_fields(item)
+        return out
+    if isinstance(value, list):
+        return [_expand_json_fields(item) for item in value]
+    return value
+
+
+def print_operation_reply(kind: str, task: str, payload: Any) -> None:
+    """操作指令的完整回传打到 stdout，编辑器「主程序输出」才能看到。"""
+    shown = _expand_json_fields(payload if payload is not None else {})
+    try:
+        text = json.dumps(shown, ensure_ascii=False, indent=2, default=str)
+    except TypeError:
+        text = str(shown)
+    print(f"操作指令回传 {kind} task={task}\n{text}", flush=True)
 
 
 def cancel_task_action(

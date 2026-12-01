@@ -1,7 +1,7 @@
 from enum import IntEnum
 
 # ── 项目模式默认值 ───────────────────────────────────────────────────────────
-# 可选值：TJSH / ATC / WRC / AJL / WAIC / KAIAO / CONST_FLOW / XINXIANG / ZHANTING / ALL
+# 可选值：TJSH / ATC / WRC / AJL / WAIC / KAIAO / CONST_FLOW / XINXIANG / ZHANTING / ZHONGLIANG / ALL
 # 切换项目时修改此处即可；Docker 部署时可通过 /config/robot_config.json
 # 中的 active_project 字段在运行期覆盖（优先级更高）。
 DEFAULT_ACTIVE_PROJECT: str = "ZHANTING"
@@ -349,6 +349,9 @@ ENABLE_ROBOT_B_ACTIONS = True
 # 配置示例：EMPTY_BOTTLE_AREA_SPLIT合并默认值）。
 # 下面的 AUTO_SET_NAVIGATION_MAP_ON_CONNECT 等常量仅作为后备默认值。
 AUTO_SET_NAVIGATION_MAP_ON_CONNECT = True
+# START_WORKING 连上后是否自动定位。未写在 navigation_map 里时，仍看
+# navigation_localization.auto_set_after_map，且只在设置地图开启时生效。
+AUTO_SET_LOCALIZATION_ON_CONNECT = False
 NAVIGATION_MAP_SET_WAIT_IDLE_TIMEOUT = 60
 NAVIGATION_MAP_SET_SERVICE_TIMEOUT = 30
 NAVIGATION_MAP_SKIP_IF_SAME = True
@@ -372,7 +375,8 @@ def get_navigation_map_runtime_config() -> dict:
     
     返回:
         {
-            "auto_set_on_connect": bool,
+            "auto_set_on_connect": bool,      # START_WORKING 后设置地图
+            "auto_set_localization": bool,    # START_WORKING 后自动定位；缺省表示沿用旧键
             "wait_idle_timeout":   int,
             "service_timeout":     int,
             "skip_if_same":        bool,
@@ -380,6 +384,7 @@ def get_navigation_map_runtime_config() -> dict:
     """
     defaults = {
         "auto_set_on_connect": AUTO_SET_NAVIGATION_MAP_ON_CONNECT,
+        "auto_set_localization": None,
         "wait_idle_timeout":   NAVIGATION_MAP_SET_WAIT_IDLE_TIMEOUT,
         "service_timeout":     NAVIGATION_MAP_SET_SERVICE_TIMEOUT,
         "skip_if_same":        NAVIGATION_MAP_SKIP_IF_SAME,

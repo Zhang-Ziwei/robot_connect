@@ -1,0 +1,189 @@
+{
+  "id": "const_fetch_box",
+  "name": "取一箱表",
+  "description": "等人工复位后导航到来料货架，等 PLC 就绪再搬箱、解析表数。箱里没表就过几秒再搬，有表才结束。搬箱失败等人工复位后重搬。",
+  "role": "subflow",
+  "enabled": false,
+  "start": "n_wait_reset",
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "n_wait_reset",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
+      "params": {
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "n_nav_in",
+      "type": "navigate",
+      "label": "导航到来料货架",
+      "params": {
+        "robot_id": "robot_a",
+        "pose": "inbound_shelf",
+        "skip_if_at_pose": true,
+        "timeout": 180
+      },
+      "x": 40,
+      "y": 160
+    },
+    {
+      "id": "n_plc",
+      "type": "const_plc_ready",
+      "label": "检查PLC就绪",
+      "params": {},
+      "x": 40,
+      "y": 280
+    },
+    {
+      "id": "n_plc_delay",
+      "type": "delay",
+      "label": "PLC未就绪等待",
+      "params": {
+        "seconds": 5
+      },
+      "x": 280,
+      "y": 280
+    },
+    {
+      "id": "n_pick",
+      "type": "send_operation",
+      "label": "搬箱子",
+      "params": {
+        "call_type": "action",
+        "service": "robot_task",
+        "robot_id": "robot_a",
+        "task": "pick_up_box",
+        "area": "inbound_shelf",
+        "timeout": 1200
+      },
+      "x": 40,
+      "y": 400
+    },
+    {
+      "id": "wait_reset_n_pick",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
+      "params": {
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
+      },
+      "x": 280,
+      "y": 400
+    },
+    {
+      "id": "n_parse",
+      "type": "sub_flow",
+      "label": "解析是否有箱/表数量",
+      "params": {
+        "flow": "const_parse_box_steps"
+      },
+      "x": 40,
+      "y": 520
+    },
+    {
+      "id": "n_has_box",
+      "type": "condition",
+      "label": "箱子里有表?",
+      "params": {
+        "var": "has_box",
+        "op": "truthy",
+        "value": ""
+      },
+      "x": 40,
+      "y": 640
+    },
+    {
+      "id": "n_pick_delay",
+      "type": "delay",
+      "label": "无箱，过几秒再搬",
+      "params": {
+        "seconds": 5
+      },
+      "x": 280,
+      "y": 640
+    }
+  ],
+  "edges": [
+    {
+      "id": "e5w",
+      "source": "n_wait_reset",
+      "target": "n_nav_in",
+      "when": "success"
+    },
+    {
+      "id": "e6",
+      "source": "n_nav_in",
+      "target": "n_plc",
+      "when": "success"
+    },
+    {
+      "id": "e6b",
+      "source": "n_nav_in",
+      "target": "n_wait_reset",
+      "when": "failure"
+    },
+    {
+      "id": "e7",
+      "source": "n_plc",
+      "target": "n_pick",
+      "when": "success"
+    },
+    {
+      "id": "e8",
+      "source": "n_plc",
+      "target": "n_plc_delay",
+      "when": "failure"
+    },
+    {
+      "id": "e9",
+      "source": "n_plc_delay",
+      "target": "n_plc",
+      "when": "default"
+    },
+    {
+      "id": "e10",
+      "source": "n_pick",
+      "target": "n_parse",
+      "when": "success"
+    },
+    {
+      "id": "e11",
+      "source": "n_pick",
+      "target": "wait_reset_n_pick",
+      "when": "failure"
+    },
+    {
+      "id": "e12",
+      "source": "n_parse",
+      "target": "n_has_box",
+      "when": "default"
+    },
+    {
+      "id": "e14",
+      "source": "n_has_box",
+      "target": "n_pick_delay",
+      "when": "false"
+    },
+    {
+      "id": "e15",
+      "source": "n_pick_delay",
+      "target": "n_pick",
+      "when": "default"
+    },
+    {
+      "id": "e_wait_pick",
+      "source": "wait_reset_n_pick",
+      "target": "n_pick",
+      "when": "success"
+    }
+  ]
+}

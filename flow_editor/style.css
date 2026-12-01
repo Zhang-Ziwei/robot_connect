@@ -149,31 +149,70 @@ select, input[type="text"], input[type="number"], textarea {
 .field-hint {
   margin-top: 3px; font-size: 10px; line-height: 1.5; color: var(--text-dim);
 }
+.field-row label.has-tip {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.field-tip {
+  position: fixed;
+  z-index: 10000;
+  max-width: 280px;
+  padding: 8px 10px;
+  background: #1b2433;
+  color: var(--text);
+  border: 1px solid #4c8dff;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+.field-tip[hidden] { display: none; }
 
 /* 面板里的色条和画布上节点的色条用同一个 --cat-color，
    这样"左边面板的某一类"和"画布上的某个节点"能对上号 */
 .palette-item {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.35em;
   padding: 8px 10px; margin-bottom: 6px; background: var(--node-bg);
   border: 1px solid var(--border); border-radius: 6px; cursor: grab;
   border-left: 4px solid var(--cat-color, var(--border));
 }
 .palette-item:hover { border-color: var(--accent); }
 .palette-item:active { cursor: grabbing; }
-.palette-item .type-name { font-size: 11px; color: var(--text-dim); }
-
-#canvas-wrapper {
-  flex: 1; position: relative; overflow: auto; background:
-    linear-gradient(var(--bg) 0, var(--bg) 100%),
-    repeating-linear-gradient(0deg, transparent 0 23px, #2a2c37 23px 24px),
-    repeating-linear-gradient(90deg, transparent 0 23px, #2a2c37 23px 24px);
+.palette-item .item-label { flex: 0 0 auto; }
+.palette-item .type-name {
+  flex: 0 1 auto; font-size: 11px; color: var(--text-dim);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
 }
-#node-layer, #edge-layer {
+
+/* 背景网格点与吸附网格同间距（app.js 的 GRID），随缩放变大变小、随画布滚动，
+   拖动功能块时能看出它会落在哪个格点上。 */
+#canvas-wrapper {
+  --grid: 20px;
+  flex: 1; position: relative; overflow: auto;
+  background-color: var(--bg);
+  background-image: radial-gradient(circle, #3a3d4c 1px, transparent 1.3px);
+  background-size: calc(var(--grid) * var(--zoom, 1)) calc(var(--grid) * var(--zoom, 1));
+  background-position: 0 0;
+  background-attachment: local;
+}
+#node-layer, #edge-layer, #edge-highlight {
   position: absolute; top: 0; left: 0;
   width: var(--canvas-w, 3000px); height: var(--canvas-h, 2000px);
 }
 /* 整层不接收鼠标事件，否则会盖住下面节点的拖拽/点击；
    但下面单独把连线本身的 pointer-events 打开，让"点连线删除"仍然可用。 */
 #edge-layer { pointer-events: none; }
+/* 节点层铺满画布且叠在连线上。整层不接鼠标，点击才落得进下面的曲线；
+   功能块自己仍接收拖拽和点选。 */
+#node-layer { pointer-events: none; }
+.flow-node { pointer-events: auto; }
+#select-rect {
+  position: absolute; z-index: 6; pointer-events: none; box-sizing: border-box;
+  border: 1px solid var(--accent); background: rgba(76, 141, 255, 0.16);
+}
 
 /* SVG <path> 的默认样式是 fill:black + stroke:none，不显式覆盖的话每条贝塞尔
    曲线会被填充成一大块黑色（线本身反而画不出来）。这里必须 fill:none。 */
@@ -181,11 +220,15 @@ select, input[type="text"], input[type="number"], textarea {
   fill: none;
   stroke: var(--text-dim);
   stroke-width: 2;
-  /* 只有描边（线本身）响应鼠标，曲线包围的空白区域不拦截事件 */
   pointer-events: stroke;
   cursor: pointer;
 }
-#edge-layer path:hover { stroke: var(--accent); stroke-width: 3; }
+/* 透明宽线只负责点选，看得见的细线不挡点击。 */
+#edge-layer path.edge-hit {
+  stroke: transparent; stroke-width: 14; pointer-events: stroke;
+}
+#edge-layer path.edge-draw { pointer-events: none; cursor: pointer; }
+#edge-layer g:hover path.edge-draw { stroke: var(--accent); stroke-width: 3; }
 #edge-layer path.branch-true { stroke: var(--success); }
 #edge-layer path.branch-false { stroke: var(--failure); }
 /* parallel 的并行分支：虚线 + 独立配色，一眼区分于真实连线 */
@@ -193,6 +236,20 @@ select, input[type="text"], input[type="number"], textarea {
   stroke: var(--parallel); stroke-dasharray: 6 4; stroke-width: 2;
 }
 #edge-layer path.edge-selected {
+  stroke: var(--accent); stroke-width: 3.5; stroke-dasharray: none;
+}
+/* 回流线（指回上游）走图外侧的通道：细一点、虚线，和主流程区分开 */
+#edge-layer path.edge-draw.edge-back { stroke-dasharray: 5 4; stroke-width: 1.5; opacity: 0.8; }
+/* 选中功能块时：和它相连的线突出，其余变淡 */
+#edge-layer.has-focus path.edge-draw { opacity: 0.15; }
+#edge-layer.has-focus path.edge-draw.edge-related { opacity: 1; stroke-width: 3; }
+/* 选中的线再画一层在节点之上，被功能块挡住的那一段也能看见。这一层不接鼠标，避免挡住拖节点。 */
+#edge-highlight { pointer-events: none; }
+#edge-highlight path { fill: none; pointer-events: none; }
+#edge-highlight path.edge-halo {
+  stroke: var(--accent); stroke-width: 10; opacity: 0.35;
+}
+#edge-highlight path.edge-selected {
   stroke: var(--accent); stroke-width: 3.5; stroke-dasharray: none;
 }
 
@@ -249,6 +306,19 @@ select, input[type="text"], input[type="number"], textarea {
   position: absolute; right: 18px; top: -3px; font-size: 10px; color: var(--text-dim);
   white-space: nowrap;
 }
+/* 上→下流向：入口在顶边中点，出口沿底边排开（left 由 app.js 按出口序号给） */
+.dir-tb .node-port.port-in { left: 50%; top: -8px; transform: translateX(-50%); }
+.dir-tb .node-port.port-out { right: auto; top: auto; bottom: -8px; transform: translateX(-50%); }
+.dir-tb .node-port .port-label { right: auto; left: 50%; top: 14px; transform: translateX(-50%); }
+/* 聚焦：选中块的上下游块描一圈虚边；悬停连线时两端的块高亮 */
+.flow-node.node-neighbor { border-style: dashed; border-color: var(--accent); }
+.flow-node.edge-endpoint { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(76, 141, 255, .35); }
+
+.align-box {
+  display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; margin: 8px 0 12px;
+}
+.align-box .align-title { grid-column: 1 / -1; font-size: 12px; color: var(--text-dim); }
+.align-box button { font-size: 12px; padding: 4px 2px; }
 
 #inspector {
   width: clamp(240px, 20vw, 380px);
@@ -260,6 +330,29 @@ select, input[type="text"], input[type="number"], textarea {
 .field-row label { font-size: 12px; color: var(--text-dim); }
 .field-row input, .field-row select, .field-row textarea { width: 100%; }
 .field-row textarea { min-height: 120px; font-family: ui-monospace, monospace; font-size: 12px; }
+
+.ctx-vars { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.ctx-vars h4 { margin: 0 0 6px; font-size: 13px; color: var(--text-dim); }
+.ctx-var-block {
+  margin: 0 0 10px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.ctx-field { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.ctx-field:last-child { margin-bottom: 0; }
+.ctx-field-label { flex: 0 0 64px; font-size: 12px; color: var(--text-dim); }
+.ctx-field input, .ctx-field select { flex: 1; min-width: 0; width: auto; }
+.ctx-field select.ctx-scope { font-family: ui-monospace, monospace; }
+.ctx-var-origin { margin: 0; font-size: 11px; color: var(--text-dim); }
+.ctx-var-row { display: flex; gap: 4px; align-items: center; margin-bottom: 4px; }
+.ctx-var-row input { flex: 1; min-width: 0; }
+.ctx-var-row .ctx-del,
+.ctx-field .ctx-del {
+  flex: 0 0 auto; margin: 0; padding: 2px 8px;
+  background: transparent; color: var(--text-dim);
+}
 
 .dryrun-inputs { display: flex; flex-direction: column; gap: 10px; }
 .dryrun-signal textarea.dryrun-payload {
@@ -522,7 +615,7 @@ option.opt-template { color: var(--text-dim); }
 /* ── 画布缩放 ───────────────────────────────────────────────────────────
    节点层和连线层整体 scale。transform 不会撑开滚动区，所以另用一个
    透明的 sizer 把滚动范围撑到缩放后的尺寸，否则放大后拖不到右下角。 */
-#node-layer, #edge-layer {
+#node-layer, #edge-layer, #edge-highlight {
   transform: scale(var(--zoom, 1));
   transform-origin: 0 0;
 }
@@ -652,16 +745,22 @@ option.opt-template { color: var(--text-dim); }
 
 /* 折叠按钮：贴在面板标题右侧，折叠后由画布左右缘的浮出按钮负责展开 */
 .collapse-btn {
-  float: right; padding: 0 0.35rem; font-size: 0.75rem; line-height: 1.4;
-  background: transparent; border-color: transparent; color: var(--text-dim);
+  float: right; min-width: 2rem; min-height: 1.85rem; padding: 0.2rem 0.55rem;
+  font-size: 1.2rem; font-weight: 700; line-height: 1;
+  background: #243056; border: 1px solid #7aa2ff; color: #e8eeff;
+  border-radius: 4px;
 }
-.collapse-btn:hover { color: var(--text); border-color: var(--border); }
+.collapse-btn:hover { color: #fff; border-color: #b9cdff; background: #31457a; }
 
 .panel-restore {
-  position: absolute; top: 0.5rem; z-index: 25;
-  padding: 0.25rem 0.4rem; font-size: 0.75rem; opacity: .75;
+  position: absolute; top: 0.45rem; z-index: 25;
+  min-width: 2.1rem; padding: 0.4rem 0.7rem;
+  font-size: 1.25rem; font-weight: 700; line-height: 1;
+  opacity: 1; color: #e8eeff; background: #243056;
+  border: 1px solid #7aa2ff; border-radius: 6px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .45);
 }
-.panel-restore:hover { opacity: 1; }
+.panel-restore:hover { color: #fff; border-color: #b9cdff; background: #31457a; }
 #restore-palette { left: 0.4rem; }
 #restore-inspector { right: 0.4rem; }
 

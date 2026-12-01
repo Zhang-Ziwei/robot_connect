@@ -35,6 +35,54 @@ def _sleep(ctx: FlowContext, seconds: float) -> bool:
     return not ev.wait(timeout=max(0.0, seconds))
 
 
+_RESET_EVENT = "MANUAL_RESET_COMPLETED"
+
+
+def _wait_manual_reset(ctx: FlowContext) -> bool:
+    """导航或机器人动作失败后停住，等人工复位信号，然后由调用方重试这一步。"""
+    bus = ctx.extra.get("signal_bus")
+    engine = ctx.extra.get("flow_engine")
+    if bus is None:
+        logger.error(_LOG, "动作失败，但没有信号总线，无法等待人工复位")
+        return False
+    logger.warning(_LOG, "动作失败，转入等待人工复位，完成后重试")
+    stop = _stop_event(ctx)
+    if engine is not None:
+        engine._mark_waiting(_RESET_EVENT, +1)
+    try:
+        while True:
+            if stop is not None and stop.is_set():
+                return False
+            if bus.wait(_RESET_EVENT, timeout=0.3):
+                bus.consume(_RESET_EVENT)
+                logger.info(_LOG, "人工复位完成，重试刚才失败的动作")
+                return True
+    finally:
+        if engine is not None:
+            engine._mark_waiting(_RESET_EVENT, -1)
+
+
+def _nav(ctx, robot, pose, timeout) -> bool:
+    while not robot_ops.nav_to(ctx, robot, pose, timeout):
+        if not _wait_manual_reset(ctx):
+            return False
+    return True
+
+
+def _install_gauge(ctx, robot, pose, timeout):
+    while True:
+        ok, parsed = robot_ops.install_gauge(ctx, robot, pose, timeout)
+        if ok or not _wait_manual_reset(ctx):
+            return ok, parsed
+
+
+def _uninstall_gauge(ctx, robot, pose, extra, timeout):
+    while True:
+        ok, parsed = robot_ops.uninstall_gauge(ctx, robot, pose, extra, timeout)
+        if ok or not _wait_manual_reset(ctx):
+            return ok, parsed
+
+
 def _as_int(value: Any, default: int = 0) -> int:
     try:
         return int(value)
@@ -65,7 +113,7 @@ def install_once(ctx: FlowContext, robot, adapter: ConSTMqttAdapter, seq, pose, 
     if not _sleep(ctx, ConstTimeout.GANTRY_WAIT):
         return "fail"
 
-    ok, parsed = robot_ops.install_gauge(ctx, robot, pose, timeout)
+    ok, parsed = _install_gauge(ctx, robot, pose, timeout)
     if ok and not robot_ops.can_reinsert(parsed):
         adapter.call_human(HumanReason.GAUGE_DROPPED)
         return "human"
@@ -88,7 +136,7 @@ def uninstall_once(ctx, robot, adapter: ConSTMqttAdapter, seq, pose, extra, time
     adapter.set_status(RobotLiveStatus.UNINSTALL, seq)
     if calsys_ops.uninstall_action(adapter, seq, 0, ctx) == "human":
         return "human"
-    ok, parsed = robot_ops.uninstall_gauge(ctx, robot, pose, extra, timeout)
+    ok, parsed = _uninstall_gauge(ctx, robot, pose, extra, timeout)
     if ok and not robot_ops.can_reinsert(parsed):
         adapter.call_human(HumanReason.GAUGE_DROPPED)
         return "human"
@@ -105,14 +153,16 @@ def _consume_one_gauge(ctx: FlowContext):
 
 def install_station(ctx: FlowContext, robot, adapter: ConSTMqttAdapter, seq, pose, timeout) -> bool:
     logger.info(_LOG, f"装表工位 seq={seq} pose={pose} remaining={ctx.get('remaining')}")
-    if not robot_ops.nav_to(ctx, robot, pose, ConstTimeout.NAVIGATION):
+    if not _nav(ctx, robot, pose, ConstTimeout.NAVIGATION):
         return False
     retries = ConstTimeout.IDENTIFY_RETRIES
     outcome = "fail"
     for attempt in range(retries + 1):
         if attempt > 0:
             logger.warning(_LOG, f"工位 {seq} 识别/检漏失败，第 {attempt} 次重插")
-            u = uninstall_once(ctx, robot, adapter, seq, pose, {"reinstall": True}, timeout)
+            u = uninstall_once(
+                ctx, robot, adapter, seq, pose, {"reinstall": True, "is_passed": False}, timeout,
+            )
             if u == "human":
                 outcome = "human"
                 break
@@ -146,9 +196,11 @@ def install_station(ctx: FlowContext, robot, adapter: ConSTMqttAdapter, seq, pos
 def reinstall_all(ctx: FlowContext, robot, adapter: ConSTMqttAdapter, timeout: float) -> bool:
     for seq in list(ctx.get("installed_stations") or []):
         pose = PoseType.station(seq)
-        if not robot_ops.nav_to(ctx, robot, pose, ConstTimeout.NAVIGATION):
+        if not _nav(ctx, robot, pose, ConstTimeout.NAVIGATION):
             return False
-        u = uninstall_once(ctx, robot, adapter, seq, pose, {"reinstall": True}, timeout)
+        u = uninstall_once(
+            ctx, robot, adapter, seq, pose, {"reinstall": True, "is_passed": False}, timeout,
+        )
         if u == "human":
             adapter.wait_human(_stop_event(ctx))
         i = install_once(ctx, robot, adapter, seq, pose, timeout)
@@ -168,7 +220,7 @@ def uninstall_all(ctx: FlowContext, robot, adapter: ConSTMqttAdapter, timeout: f
     for seq in list(ctx.get("installed_stations") or []):
         pose = PoseType.station(seq)
         is_passed = details.get(int(seq), False)
-        if not robot_ops.nav_to(ctx, robot, pose, ConstTimeout.NAVIGATION):
+        if not _nav(ctx, robot, pose, ConstTimeout.NAVIGATION):
             return False
         u = uninstall_once(ctx, robot, adapter, seq, pose, {"is_passed": is_passed}, timeout)
         if u == "human":

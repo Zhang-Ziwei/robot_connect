@@ -47,13 +47,12 @@ programs/WRC_FLOW/
   对接 `programs/WRC/plc_modbus.ConveyorController`；当前 WRC_FLOW 试点没有
   接真实传送带，`build_handler_registry(..., conveyor=None)` 时该节点会跳过
   并直接返回成功，便于先跑通整张流程图、以后再接硬件。
-- **`find_slot`** — 按状态在一组槽位变量里查找第一个匹配的槽位。对应
+- **取列表项** — 按状态在一组槽位变量里查找第一个匹配的槽位。对应
   `programs/WRC/WRC.py` 里 `SlotTracker.find_slot_by_state` 的"动态选槽位"
-  逻辑：比如 `{"slots": ["P3_1","P3_2"], "want_state": "EMPTY", "output_var": "p3_n"}`
-  会在 `P3_1_state`/`P3_2_state` 两个上下文变量里找第一个等于 `"EMPTY"` 的槽位，
-  写入 `p3_n`；后续节点就能用 `"pose": "{{p3_n}}"`、
-  `"var": "{{p3_n}}_state"` 这种模板动态操作"刚找到的那个槽位"，不需要为
-  每个具体槽位单独画分支。找不到时走 `failure` 出边。
+  逻辑：列表填 `["P3_1","P3_2"]`，按变量匹配填 `{{item}}_state`，匹配值填 `EMPTY`，
+  整项写入 `p3_n`。它会在 `P3_1_state`/`P3_2_state` 里找第一个等于 `"EMPTY"` 的槽位；
+  后续节点用 `"pose": "{{p3_n}}"`、`"var": "{{p3_n}}_state"` 操作刚找到的槽位。
+  找不到时走 `failure` 出边。旧的 `find_slot` 仍能跑已保存的图，面板里不再显示。
 - **`update_step`** — 把当前进度写入任务状态机，供 `GET_TASK_STATE` 查询。
   `params: {robot_id, step, message?}`
 

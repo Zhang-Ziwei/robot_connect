@@ -1,5 +1,5 @@
 {
-    "active_project": "CONST_FLOW",
+    "active_project": "ZHANTING",
     "robots": {
         "robot_a": {
             "host": "127.0.0.1",
@@ -59,12 +59,13 @@
     },
     "navigation_map": {
         "auto_set_on_connect": true,
+        "auto_set_localization": true,
         "wait_idle_timeout": 60,
         "service_timeout": 30,
         "skip_if_same": true
     },
     "navigation_localization": {
-        "_comment": "导航定位（reloc）配置。auto_set_after_map=true 时，地图设置成功后自动发布重定位请求并等待成功。map_path 留空时使用当前导航地图名。",
+        "_comment": "定位初值和超时。是否在 START_WORKING 后自动定位，改上面 navigation_map.auto_set_localization。map_path 留空时使用机器人的 navigation_map。",
         "auto_set_after_map": true,
         "method": "auto",
         "map_path": "",

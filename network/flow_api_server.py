@@ -92,6 +92,7 @@ def _load_wrc_flow_adapter():
         "local_flows_dir": os.path.join(_REPO_ROOT, "programs", "WRC_FLOW", "flows"),
         "project_node_schemas": node_handlers.NODE_TYPE_SCHEMAS,
         "common_nodes": node_handlers.COMMON_NODES,
+        "hidden_node_types": node_handlers.HIDDEN_NODE_TYPES,
         "known_handler_types": (
             list(node_handlers.NODE_TYPE_SCHEMAS.keys()) + list(node_handlers.COMMON_NODES)
         ),
@@ -172,6 +173,7 @@ def _load_kaiao_flow_adapter():
         "local_flows_dir": os.path.join(_REPO_ROOT, "programs", "KAIAO_FLOW", "flows"),
         "project_node_schemas": node_handlers.NODE_TYPE_SCHEMAS,
         "common_nodes": node_handlers.COMMON_NODES,
+        "hidden_node_types": node_handlers.HIDDEN_NODE_TYPES,
         "known_handler_types": (
             list(node_handlers.NODE_TYPE_SCHEMAS.keys()) + list(node_handlers.COMMON_NODES)
         ),
@@ -183,12 +185,10 @@ def _load_kaiao_flow_adapter():
             "PROCESS_BEGINS", "PROCESS_PAUSED", "PROCESS_RESUMED", "PROCESS_ENDED",
         ],
         "exclusive_enabled_flow": False,
-        # KAIAO_FLOW 复用 KAIAO 的点位（同一个现场、同一张地图，本就该是同一份）：
-        # 运行时 programs/KAIAO/constants.py 读的就是 navigation_poses.KAIAO，
-        # 编辑器也必须改这一份，否则界面上改了点位而机器人用的还是另一份。
+        # 段名仍是 navigation_poses.KAIAO。文件在 programs/KAIAO_FLOW/robot_config.json，
+        # 与「配置文件」和运行时点位加载同一份；有 /config/robot_config.json 时改那一份。
         "poses_project": "KAIAO",
-        "poses_config_dir": os.path.join(_REPO_ROOT, "programs", "KAIAO"),
-        # 走廊中间点与点位同一份 KAIAO robot_config，避免 FLOW 精简配置里看不见、两套参数漂移。
+        "poses_config_dir": os.path.join(_REPO_ROOT, "programs", "KAIAO_FLOW"),
         "waypoint_config_key": "kaiao_waypoint",
         "run_control": {
             "hint": (
@@ -273,11 +273,12 @@ def _load_const_flow_adapter():
         "robot_options": ["robot_a"],
         "step_options": node_handlers.STEP_OPTIONS,
         "service_options": node_handlers.SERVICE_OPTIONS,
-        "command_options": ["PROCESS_BEGINS", "CONST_HUMAN_HANDLED"],
+        "command_options": ["PROCESS_BEGINS", "CONST_HUMAN_HANDLED", "MANUAL_RESET_COMPLETED", "manual_reset"],
         "exclusive_enabled_flow": True,
         "run_control": {
             "hint": (
-                "PROCESS_BEGINS 打开检定循环。本项目默认不强制该开关（上位机/MQTT）；"
+                "PROCESS_BEGINS 打开检定循环。去来料货架前会停在「等待人工复位完成」，"
+                "这时点「人工复位完成」或发送 MANUAL_RESET_COMPLETED。本项目默认不强制 PROCESS_BEGINS（上位机/MQTT）；"
                 "robot_config.flow_control.require_process_begins=true 时必须先发 PROCESS_BEGINS。"
             ),
             "buttons": [
@@ -295,9 +296,9 @@ def _load_const_flow_adapter():
                  "confirm": True,
                  "hint": "停止自动循环，需再次启动才会再跑。",
                  "confirm_message": "确定结束当前 ConST 自动循环吗？"},
-                {"action": "human_handled", "text": "人工已处理",
-                 "cmd": "CONST_HUMAN_HANDLED", "group": "flow",
-                 "hint": "清除心跳里的 needHuman，让等待人工的步骤继续。"},
+                {"action": "human_handled", "text": "人工复位完成",
+                 "cmd": "MANUAL_RESET_COMPLETED", "group": "flow",
+                 "hint": "发送 MANUAL_RESET_COMPLETED：唤醒「等待人工复位完成」，然后才会导航到来料货架。同时清除心跳里的 needHuman。"},
                 {"action": "cancel_op", "text": "操作取消", "group": "interrupt",
                  "disabled": True,
                  "hint": "当前动作走 Service，没有操作取消。"},
@@ -312,11 +313,13 @@ def _load_const_flow_adapter():
             "command_templates": [
                 {"label": "PROCESS_BEGINS",
                  "path": "test_commands/PROCESS_BEGINS_command.json"},
+                {"label": "MANUAL_RESET_COMPLETED",
+                 "path": "test_commands/MANUAL_RESET_COMPLETED_command.json"},
             ],
             "allowed_commands": [
                 "START_WORKING", "RESET_SYSTEM", "GET_TASK_STATE",
                 "PROCESS_BEGINS", "PROCESS_PAUSED", "PROCESS_RESUMED", "PROCESS_ENDED",
-                "CONST_HUMAN_HANDLED", "CANCEL_NAVIGATION",
+                "CONST_HUMAN_HANDLED", "MANUAL_RESET_COMPLETED", "CANCEL_NAVIGATION",
             ],
         },
     }
@@ -393,7 +396,7 @@ def _load_zhanting_adapter():
         "dryrun_adapter": dryrun_adapter,
         "poses_project": "ZHANTING",
         "poses_config_dir": os.path.join(_REPO_ROOT, "programs", "ZHANTING"),
-        "robot_options": ["robot_a"],
+        "robot_options": ["robot_a", "robot_b"],
         "step_options": node_handlers.STEP_OPTIONS,
         "service_options": node_handlers.SERVICE_OPTIONS,
         "command_options": ["PROCESS_BEGINS", "ZHANTING_LOADED"],
@@ -420,12 +423,57 @@ def _load_zhanting_adapter():
     }
 
 
+def _load_zhongliang_adapter():
+    from programs.ZHONGLIANG import dryrun_adapter, node_handlers
+    return {
+        "display_name": "中粮",
+        "local_flows_dir": os.path.join(_REPO_ROOT, "programs", "ZHONGLIANG", "flows"),
+        "project_node_schemas": node_handlers.NODE_TYPE_SCHEMAS,
+        "common_nodes": node_handlers.COMMON_NODES,
+        "hidden_node_types": node_handlers.HIDDEN_NODE_TYPES,
+        "known_handler_types": list(node_handlers.NODE_TYPE_SCHEMAS) + list(node_handlers.COMMON_NODES),
+        "dryrun_adapter": dryrun_adapter,
+        "poses_project": "ZHONGLIANG",
+        "poses_config_dir": os.path.join(_REPO_ROOT, "programs", "ZHONGLIANG"),
+        "robot_options": ["robot_a"],
+        "step_options": node_handlers.STEP_OPTIONS,
+        "service_options": node_handlers.SERVICE_OPTIONS,
+        "command_options": [
+            "PROCESS_BEGINS", "ZL_MATERIAL", "ZL_SCAN_RESULT", "ZL_CAN_PLACE",
+        ],
+        "exclusive_enabled_flow": True,
+        "run_control": {
+            "hint": "启动连接机器人；流程开始后等待上位机 ZL_MATERIAL。实机把 active_project 设为 ZHONGLIANG，并填写 zhongliang.upper_url。",
+            "buttons": [
+                {"action": "begin", "text": "启动", "cmd": "START_WORKING", "group": "power"},
+                {"action": "reset_system", "text": "重置系统", "cmd": "RESET_SYSTEM", "group": "power", "confirm": True, "danger": True},
+                {"action": "process_begins", "text": "流程开始", "cmd": "PROCESS_BEGINS", "group": "flow"},
+                {"action": "pause", "text": "流程暂停", "cmd": "PROCESS_PAUSED", "group": "flow"},
+                {"action": "resume", "text": "流程恢复", "cmd": "PROCESS_RESUMED", "group": "flow"},
+                {"action": "end", "text": "流程结束", "cmd": "PROCESS_ENDED", "group": "flow", "confirm": True},
+            ],
+            "command_templates": [
+                {"label": "告知有物料", "path": "test_commands/ZHONGLIANG_MATERIAL_command.json"},
+                {"label": "A点无料，开始放置", "path": "test_commands/ZHONGLIANG_PLACE_command.json"},
+                {"label": "扫码结果", "path": "test_commands/ZHONGLIANG_SCAN_command.json"},
+                {"label": "可以放置", "path": "test_commands/ZHONGLIANG_CAN_PLACE_command.json"},
+            ],
+            "allowed_commands": [
+                "START_WORKING", "RESET_SYSTEM", "GET_TASK_STATE",
+                "PROCESS_BEGINS", "PROCESS_PAUSED", "PROCESS_RESUMED", "PROCESS_ENDED",
+                "ZL_MATERIAL", "ZL_SCAN_RESULT", "ZL_CAN_PLACE",
+            ],
+        },
+    }
+
+
 PROJECT_ADAPTERS = {
     "WRC_FLOW": _load_wrc_flow_adapter,
     "KAIAO_FLOW": _load_kaiao_flow_adapter,
     "CONST_FLOW": _load_const_flow_adapter,
     "XINXIANG": _load_xinxiang_adapter,
     "ZHANTING": _load_zhanting_adapter,
+    "ZHONGLIANG": _load_zhongliang_adapter,
 }
 
 # 缓存已加载的 adapter（避免每个请求都重新 import）
@@ -479,7 +527,8 @@ def _read_flow(adapter: Dict[str, Any], flow_id: str) -> Optional[Dict[str, Any]
 
 #: 保存时不能丢的元信息字段。role 尤其要紧：它标记一张图是子流程还是可独立运行的
 #: 入口，丢了会被当成入口，导致单入口项目报"同时激活了多份流程"而跑不起来。
-_META_FIELDS = ("id", "name", "description", "role")
+#: layout 是编辑器的流向（上→下 / 左→右），丢了就按坐标重新猜，可能和作者选的不一样。
+_META_FIELDS = ("id", "name", "description", "role", "layout")
 
 
 def _keep_meta_fields(adapter: Dict[str, Any], flow_id: str, graph: Dict[str, Any]):
@@ -1309,6 +1358,26 @@ def _forward_command(cmd_type: str, params: Optional[Dict[str, Any]] = None,
     return _forward_payload(payload, timeout=timeout)
 
 
+def _task_state_brief(payload: Dict[str, Any]) -> str:
+    """把 GET_TASK_STATE 回传收成一行：状态、各机器人当前步骤、错误。"""
+    response = payload.get("response") if isinstance(payload, dict) else None
+    if not isinstance(response, dict):
+        return payload.get("message") if isinstance(payload, dict) else "无回传"
+    data = response.get("data") if isinstance(response.get("data"), dict) else response
+    status = data.get("status") or response.get("message") or ""
+    error = data.get("error_message") or ""
+    robots = data.get("robots") if isinstance(data.get("robots"), dict) else {}
+    steps = []
+    for rid, info in robots.items():
+        if isinstance(info, dict):
+            steps.append(f"{rid}={info.get('current_step') or '空闲'}")
+    step_text = "，".join(steps) if steps else "无步骤"
+    text = f"status={status} 当前步骤: {step_text}"
+    if error:
+        text += f" error={error}"
+    return text
+
+
 def _forward_raw_command(command: Dict[str, Any], timeout: float = 10.0) -> Dict[str, Any]:
     payload = dict(command)
     payload["cmd_id"] = f"flow_editor_{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
@@ -1419,11 +1488,8 @@ _owned_mock_lock = threading.Lock()
 _owned_mock_proc: Optional[subprocess.Popen] = None
 _owned_http_mock_proc: Optional[subprocess.Popen] = None
 _mock_keep_alive = False
-_USER_MOCK_PORTS: List[Tuple[str, int]] = [
-    ("robot_a", 9090),
-    ("robot_b", 9091),
-    ("robot_c", 9092),
-]
+_LOCALHOST_NAMES = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+_active_mock_ports: Optional[List[Tuple[str, int]]] = None
 
 
 def _tcp_open(host: str, port: int, timeout: float = 0.4) -> bool:
@@ -1434,15 +1500,77 @@ def _tcp_open(host: str, port: int, timeout: float = 0.4) -> bool:
         return False
 
 
+def _fmt_ports(ports: List[Tuple[str, int]]) -> str:
+    return ", ".join(f"{rid}:{port}" for rid, port in ports)
+
+
+def _all_listening(ports: List[Tuple[str, int]]) -> bool:
+    return bool(ports) and all(_tcp_open("127.0.0.1", port) for _, port in ports)
+
+
+def _localhost_robots_from_config() -> List[Tuple[str, int]]:
+    """
+    当前运行配置里、地址为本机的机器人：[(robot_id, port), ...]。
+    Mock 按这个列表开端口，不写死 robot_a/b/c。
+    """
+    try:
+        from infrastructure.config_loader import load_config
+        cfg = load_config() or {}
+    except Exception:  # noqa: BLE001
+        cfg = {}
+    robots = cfg.get("robots") if isinstance(cfg, dict) else None
+    if not isinstance(robots, dict):
+        return []
+    out: List[Tuple[str, int]] = []
+    seen_ports: Dict[int, str] = {}
+    for rid, robot in robots.items():
+        if not isinstance(robot, dict) or not robot.get("enabled", True):
+            continue
+        if str(robot.get("host") or "") not in _LOCALHOST_NAMES:
+            continue
+        try:
+            port = int(robot.get("port"))
+        except (TypeError, ValueError):
+            continue
+        if port in seen_ports:
+            logger.warning(
+                _LOG,
+                f"配置里 {rid} 与 {seen_ports[port]} 共用端口 {port}，mock 只保留后者",
+            )
+            continue
+        seen_ports[port] = str(rid)
+        out.append((str(rid), port))
+    return out
+
+
+def _wanted_mock_ports(dryrun_mod=None) -> List[Tuple[str, int]]:
+    from_cfg = _localhost_robots_from_config()
+    if from_cfg:
+        return from_cfg
+    mapping = getattr(dryrun_mod, "MOCK_ROBOTS", None) or {} if dryrun_mod is not None else {}
+    specs: List[Tuple[str, int]] = []
+    for rid, addr in mapping.items():
+        if not isinstance(addr, (tuple, list)) or len(addr) < 2:
+            continue
+        host, port = str(addr[0]), int(addr[1])
+        if host in _LOCALHOST_NAMES:
+            specs.append((str(rid), port))
+    return specs
+
+
 def _localhost_mock_specs(dryrun_mod) -> List[Tuple[str, str, int]]:
-    """演练需要的本机 mock 端口：[(robot_id, host, port), ...]。远程地址不自动拉起。"""
+    """演练需要的本机 mock 端口：[(robot_id, host, port), ...]。"""
     mapping = getattr(dryrun_mod, "MOCK_ROBOTS", None) or {}
     specs: List[Tuple[str, str, int]] = []
     for rid, addr in mapping.items():
+        if not isinstance(addr, (tuple, list)) or len(addr) < 2:
+            continue
         host, port = str(addr[0]), int(addr[1])
-        if host in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+        if host in _LOCALHOST_NAMES:
             specs.append((str(rid), "127.0.0.1", port))
-    return specs
+    if specs:
+        return specs
+    return [(rid, "127.0.0.1", port) for rid, port in _localhost_robots_from_config()]
 
 
 def _offline_mock_targets(dryrun_mod) -> List[str]:
@@ -1514,23 +1642,20 @@ def _kill_pids(pids: List[int], timeout: float = 3.0) -> None:
 
 def _stop_owned_mock(force: bool = False):
     """关掉本服务 Popen 记下的那份 mock。"""
-    global _owned_mock_proc
+    global _owned_mock_proc, _active_mock_ports
     if _mock_keep_alive and not force:
         return
     with _owned_mock_lock:
         proc = _owned_mock_proc
         _owned_mock_proc = None
     if proc is None or proc.poll() is not None:
+        if not _mock_script_running():
+            _active_mock_ports = None
         return
     logger.info(_LOG, f"关闭自动启动的 mock pid={proc.pid}")
     _kill_pids([proc.pid])
-
-
-def _mock_port_status() -> List[Dict[str, Any]]:
-    return [
-        {"robot_id": rid, "port": port, "listening": _tcp_open("127.0.0.1", port)}
-        for rid, port in _USER_MOCK_PORTS
-    ]
+    if not _mock_script_running():
+        _active_mock_ports = None
 
 
 def _mock_owned_alive() -> bool:
@@ -1539,9 +1664,120 @@ def _mock_owned_alive() -> bool:
     return proc is not None and proc.poll() is None
 
 
+def _mock_script_running() -> bool:
+    return _mock_owned_alive() or bool(_find_mock_pids())
+
+
+def _tcp_listener_pids(port: int) -> List[int]:
+    """本机正在监听该 TCP 端口的进程。看不到进程时返回空列表。"""
+    inodes = set()
+    port_hex = f"{int(port):04X}"
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(name, "r", encoding="utf-8", errors="replace") as f:
+                next(f, None)
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 10 or parts[3] != "0A":
+                        continue
+                    local = parts[1]
+                    if ":" not in local:
+                        continue
+                    if local.rsplit(":", 1)[1].upper() != port_hex:
+                        continue
+                    inodes.add(parts[9])
+        except OSError:
+            continue
+    if not inodes:
+        return []
+    pids: List[int] = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return pids
+    for name in entries:
+        if not name.isdigit():
+            continue
+        fd_dir = f"/proc/{name}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target[8:-1] in inodes:
+                pids.append(int(name))
+                break
+    return pids
+
+
+def _port_held_by_our_mock(port: int) -> bool:
+    if not _tcp_open("127.0.0.1", port):
+        return False
+    mock_pids = set(_find_mock_pids())
+    if not mock_pids:
+        return False
+    return any(pid in mock_pids for pid in _tcp_listener_pids(port))
+
+
+def _choose_mock_ports(
+    wanted: List[Tuple[str, int]],
+) -> Tuple[Optional[List[Tuple[str, int]]], Optional[str]]:
+    """
+    只用配置文件里的端口。空闲，或已是本程序的 mock，就用它。
+    被别的进程占用则失败，提示去改配置，不自动换端口、不改配置文件。
+    """
+    if not wanted:
+        return [], None
+    blocked = [
+        (rid, port) for rid, port in wanted
+        if _tcp_open("127.0.0.1", port) and not _port_held_by_our_mock(port)
+    ]
+    if blocked:
+        detail = "、".join(f"{rid} 的 {port}" for rid, port in blocked)
+        return None, (
+            f"端口已被占用：{detail}。"
+            f"Mock 不会自动换端口，也不会改配置文件。"
+            f"请把这些机器人的 port 改成空闲端口后再打开 Mock。"
+        )
+    return list(wanted), None
+
+
+def _apply_mock_ports_to_dryrun(
+    dryrun_mod, ports: List[Tuple[str, int]],
+) -> Optional[Dict[str, Tuple[str, int]]]:
+    mapping = getattr(dryrun_mod, "MOCK_ROBOTS", None)
+    if not isinstance(mapping, dict):
+        return None
+    original = dict(mapping)
+    mapping.clear()
+    for rid, port in ports:
+        mapping[str(rid)] = ("127.0.0.1", int(port))
+    return original
+
+
+def _restore_mock_ports_to_dryrun(dryrun_mod, original) -> None:
+    mapping = getattr(dryrun_mod, "MOCK_ROBOTS", None)
+    if not isinstance(mapping, dict) or not isinstance(original, dict):
+        return
+    mapping.clear()
+    mapping.update(original)
+
+
+def _mock_port_status() -> List[Dict[str, Any]]:
+    ports = _active_mock_ports or _wanted_mock_ports()
+    return [
+        {"robot_id": rid, "port": port, "listening": _tcp_open("127.0.0.1", port)}
+        for rid, port in ports
+    ]
+
+
 def _mock_status_payload(message: str = "") -> Dict[str, Any]:
     ports = _mock_port_status()
-    running = any(p["listening"] for p in ports)
+    running = _mock_script_running()
     owned = _mock_owned_alive()
     http_up = _http_mock_listening()
     payload: Dict[str, Any] = {
@@ -1557,13 +1793,18 @@ def _mock_status_payload(message: str = "") -> Dict[str, Any]:
         text = message
     elif not running:
         text = (
-            "mock 未运行。打开开关将启动 mock_rosbridge（9090/9091/9092）"
-            f"和机械臂 HTTP mock（{_MOCK_HTTP_URL}）。"
+            "mock 未运行。打开开关将按配置文件里的本机机器人名和端口启动 mock_rosbridge。"
+            "端口被占用时不会自动换端口，需要先改配置。"
+            f"同时启动机械臂 HTTP mock（{_MOCK_HTTP_URL}）。"
         )
     elif owned:
         text = "mock 由本面板启动，关闭开关会停掉 rosbridge 和 HTTP mock。"
+        if _active_mock_ports:
+            text += f" 当前 {_fmt_ports(_active_mock_ports)}。"
     else:
         text = "mock 已在运行（可能是上次残留或别处启动）。关闭开关会停掉本机 mock。"
+        if _active_mock_ports:
+            text += f" 当前 {_fmt_ports(_active_mock_ports)}。"
     if running and not http_up:
         text += " HTTP mock 未在听，请关闭开关后再打开一次。"
     elif http_up and "HTTP" not in text:
@@ -1631,24 +1872,20 @@ def _finish_editor_mock(message: str) -> Dict[str, Any]:
     return _mock_status_payload(message)
 
 
-def _start_editor_mock() -> Dict[str, Any]:
-    """运行控制开关：拉起默认三端口 mock 和 HTTP mock，演练结束也不关。"""
-    global _mock_keep_alive, _owned_mock_proc
-    if _mock_owned_alive():
-        _mock_keep_alive = True
-        return _finish_editor_mock("mock 已在运行")
-    ports = _mock_port_status()
-    if all(p["listening"] for p in ports):
-        return _finish_editor_mock("mock 已在运行")
-    if any(p["listening"] for p in ports):
-        listening = ", ".join(f"{p['robot_id']}:{p['port']}" for p in ports if p["listening"])
-        return _mock_fail(f"部分端口已被占用（{listening}），无法再启动一份 mock。")
+def _launch_mock_process(ports: List[Tuple[str, int]]) -> Tuple[Optional[str], bool]:
+    """ports 已在听则复用。否则按 robot_id:port 拉起 mock_rosbridge_server.py。"""
+    global _owned_mock_proc, _active_mock_ports
+    if not ports:
+        return None, False
+    if _all_listening(ports):
+        _active_mock_ports = list(ports)
+        return None, False
     if not os.path.isfile(_MOCK_SCRIPT):
-        return _mock_fail(f"找不到 mock 脚本: {_MOCK_SCRIPT}")
+        return f"找不到 mock 脚本: {_MOCK_SCRIPT}", False
 
-    robots_cli = [f"{rid}:{port}" for rid, port in _USER_MOCK_PORTS]
+    robots_cli = [f"{rid}:{port}" for rid, port in ports]
     cmd = [sys.executable, _MOCK_SCRIPT, "--robots", *robots_cli]
-    logger.info(_LOG, "面板启动 mock: " + " ".join(cmd))
+    logger.info(_LOG, "启动 mock: " + " ".join(cmd))
     try:
         proc = subprocess.Popen(
             cmd,
@@ -1658,32 +1895,68 @@ def _start_editor_mock() -> Dict[str, Any]:
             start_new_session=True,
         )
     except OSError as e:
-        return _mock_fail(f"启动 mock 失败: {e}")
+        return f"启动 mock 失败: {e}", False
 
     with _owned_mock_lock:
         _owned_mock_proc = proc
-    _mock_keep_alive = True
 
     deadline = time.time() + _MOCK_READY_TIMEOUT
     while time.time() < deadline:
         if proc.poll() is not None:
-            _mock_keep_alive = False
-            return _mock_fail(
-                f"mock 进程启动后立刻退出（exit={proc.returncode}）。请检查端口是否被占用。"
+            return (
+                f"mock 进程启动后立刻退出（exit={proc.returncode}）。"
+                f"请检查端口 {_fmt_ports(ports)} 是否被占用，或 websockets 依赖是否可用。",
+                True,
             )
-        if all(_tcp_open("127.0.0.1", port) for _, port in _USER_MOCK_PORTS):
-            return _finish_editor_mock("mock 已启动")
+        if _all_listening(ports):
+            _active_mock_ports = list(ports)
+            return None, True
         time.sleep(0.15)
 
-    missing = [f"{rid}:{port}" for rid, port in _USER_MOCK_PORTS if not _tcp_open("127.0.0.1", port)]
-    return _mock_fail(
-        f"已启动 mock 但 {_MOCK_READY_TIMEOUT:.0f}s 内端口仍不可达（{', '.join(missing)}）"
+    missing = [f"{rid}:{port}" for rid, port in ports if not _tcp_open("127.0.0.1", port)]
+    return (
+        f"已启动 mock 但 {_MOCK_READY_TIMEOUT:.0f}s 内端口仍不可达（{', '.join(missing)}）",
+        True,
     )
 
 
+def _start_editor_mock() -> Dict[str, Any]:
+    """运行控制开关：只按配置文件的本机端口起 mock。端口被占用则失败，不改配置。"""
+    global _mock_keep_alive, _active_mock_ports
+    wanted = _wanted_mock_ports()
+    if not wanted:
+        return _mock_fail(
+            "配置里没有本机（127.0.0.1）且已启用的机器人，无法启动 mock rosbridge。"
+        )
+
+    chosen, choose_err = _choose_mock_ports(wanted)
+    if choose_err or chosen is None:
+        return _mock_fail(choose_err or "无法选择 mock 端口")
+
+    if _mock_script_running() and not _all_listening(chosen):
+        _mock_keep_alive = False
+        pids = set(_find_mock_pids())
+        _stop_owned_mock(force=True)
+        if pids:
+            _kill_pids(sorted(pids))
+        _active_mock_ports = None
+
+    err, started = _launch_mock_process(chosen)
+    if err:
+        if started:
+            _stop_owned_mock(force=True)
+        return _mock_fail(err)
+
+    _mock_keep_alive = True
+    _active_mock_ports = list(chosen)
+    msg = f"mock 已启动（{_fmt_ports(chosen)}）" if started else f"mock 已在运行（{_fmt_ports(chosen)}）"
+    return _finish_editor_mock(msg)
+
+
 def _stop_editor_mock() -> Dict[str, Any]:
-    """面板关闭开关：停掉 rosbridge mock 和机械臂 HTTP mock。"""
-    global _mock_keep_alive
+    """面板关闭开关：停掉本程序拉起的 mock。配置文件里的端口不动。"""
+    global _mock_keep_alive, _active_mock_ports
+    watched = list(_active_mock_ports or [])
     _mock_keep_alive = False
     _stop_editor_http_mock()
     pids = set(_find_mock_pids())
@@ -1696,67 +1969,31 @@ def _stop_editor_mock() -> Dict[str, Any]:
         _kill_pids(sorted(pids))
     _stop_owned_mock(force=True)
     deadline = time.time() + 2.0
-    while time.time() < deadline and any(p["listening"] for p in _mock_port_status()):
+    while time.time() < deadline and any(_tcp_open("127.0.0.1", port) for _rid, port in watched):
         time.sleep(0.1)
-    leftover = [p for p in _mock_port_status() if p["listening"]]
+    leftover = [f"{rid}:{port}" for rid, port in watched if _tcp_open("127.0.0.1", port)]
+    _active_mock_ports = None
     if leftover or _http_mock_listening():
-        still = ", ".join(f"{p['robot_id']}:{p['port']}" for p in leftover)
+        still = ", ".join(leftover)
         if _http_mock_listening():
             still = (still + ", " if still else "") + f"http:{_MOCK_HTTP_PORT}"
-        return _mock_fail(f"已发停止信号，但仍有端口在听（{still}）。可能被真机 rosbridge 占用。")
+        return _mock_fail(f"已发停止信号，但 mock 端口仍在听（{still}）。")
     return _mock_status_payload("已关闭 mock")
 
 
 def _ensure_dryrun_mock(dryrun_mod) -> Tuple[Optional[str], bool]:
     """
-    所需本机端口都已在听则复用（started=False，演练结束不关）。
-    否则拉起 mock_rosbridge_server.py，等最多 _MOCK_READY_TIMEOUT 秒。
+    按配置文件的本机端口复用或拉起 mock。端口被其他进程占用则失败，避免连上真机。
     返回 (错误信息或 None, 是否由本进程启动)。
     """
-    global _owned_mock_proc
-    specs = _localhost_mock_specs(dryrun_mod)
-    if not specs:
-        return None, False
-    if all(_tcp_open(host, port) for _, host, port in specs):
-        return None, False
-    if not os.path.isfile(_MOCK_SCRIPT):
-        return f"找不到 mock 脚本: {_MOCK_SCRIPT}", False
-
-    robots_cli = [f"{rid}:{port}" for rid, _, port in specs]
-    cmd = [sys.executable, _MOCK_SCRIPT, "--robots", *robots_cli]
-    logger.info(_LOG, "演练自动启动 mock: " + " ".join(cmd))
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=os.path.dirname(_MOCK_SCRIPT),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    except OSError as e:
-        return f"自动启动 mock 失败: {e}", False
-
-    with _owned_mock_lock:
-        _owned_mock_proc = proc
-
-    deadline = time.time() + _MOCK_READY_TIMEOUT
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            missing = ", ".join(f"{rid}:{port}" for rid, _, port in specs)
-            return (
-                f"mock 进程启动后立刻退出（exit={proc.returncode}）。"
-                f"请检查端口 {missing} 是否被占用，或 websockets 依赖是否可用。",
-                True,
-            )
-        if all(_tcp_open(host, port) for _, host, port in specs):
-            return None, True
-        time.sleep(0.15)
-
-    missing = [f"{rid} ({host}:{port})" for rid, host, port in specs if not _tcp_open(host, port)]
-    return (
-        f"已启动 mock 但 {_MOCK_READY_TIMEOUT:.0f}s 内端口仍不可达（{', '.join(missing)}）",
-        True,
-    )
+    wanted = _wanted_mock_ports(dryrun_mod)
+    if not wanted:
+        return "配置里没有本机机器人，无法为演练启动 mock", False
+    chosen, choose_err = _choose_mock_ports(wanted)
+    if choose_err or chosen is None:
+        return choose_err or "无法选择 mock 端口", False
+    _apply_mock_ports_to_dryrun(dryrun_mod, chosen)
+    return _launch_mock_process(chosen)
 
 
 atexit.register(lambda: _stop_owned_mock(force=True))
@@ -1924,6 +2161,8 @@ def _run_dryrun(adapter: Dict[str, Any], graph: Dict[str, Any], timeout: float =
 
     started_mock = False
     robots: Dict[str, Any] = {}
+    mapping = getattr(dryrun_mod, "MOCK_ROBOTS", None)
+    dryrun_ports_orig = dict(mapping) if isinstance(mapping, dict) else None
     try:
         mock_err, started_mock = _ensure_dryrun_mock(dryrun_mod)
         if mock_err:
@@ -2003,6 +2242,7 @@ def _run_dryrun(adapter: Dict[str, Any], graph: Dict[str, Any], timeout: float =
         _emit_sink({"type": "done", "dryrun": payload})
         return payload
     finally:
+        _restore_mock_ports_to_dryrun(dryrun_mod, dryrun_ports_orig)
         _clear_dryrun_stop(stop_event)
         if robots:
             try:
@@ -2309,7 +2549,14 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
                     })
 
                 if len(parts) == 2 and parts[1] == "runtime-state":
-                    return self._send_json(_forward_command("GET_TASK_STATE"))
+                    logger.info(
+                        _LOG,
+                        "编辑器刷新「机器人状态」，向命令端口发送 GET_TASK_STATE。"
+                        "这不是 reset_system，也不执行流程节点。",
+                    )
+                    payload = _forward_command("GET_TASK_STATE")
+                    logger.info(_LOG, "GET_TASK_STATE 回传: " + _task_state_brief(payload))
+                    return self._send_json(payload)
 
                 if len(parts) == 2 and parts[1] == "robot-config":
                     payload = _read_robot_config(project)

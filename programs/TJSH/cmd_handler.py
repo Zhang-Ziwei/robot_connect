@@ -51,6 +51,7 @@ from programs.KAIAO_FLOW.KAIAO_FLOW import KAIAOFlowHandler
 from programs.CONST_FLOW.CONST_FLOW import CONSTFlowHandler
 from programs.XINXIANG.XINXIANG import XinxiangHandler
 from programs.ZHANTING.ZHANTING import ZhantingHandler
+from programs.ZHONGLIANG.ZHONGLIANG import ZhongliangHandler
 from handlers.dispatcher_base import BaseCmdDispatcher
 from infrastructure.pose_loader import get_active_project
 
@@ -107,7 +108,7 @@ class CmdHandler(BaseCmdDispatcher):
         # ── 通用基础初始化（robots、状态机、事件、handler_map 基础表）────────
         super().__init__(robots)
 
-        # ── TJSH 特有资源（无论项目是否激活都需要创建，供 handle_reset_system 使用）
+        # ── TJSH 特有资源（无论项目是否激活都需要创建，供 _shutdown_projects 使用）
         self.bottle_manager = get_bottle_manager()
         self.task_optimizer = get_task_optimizer()
         self.scan_enter_id_event = threading.Event()
@@ -125,6 +126,7 @@ class CmdHandler(BaseCmdDispatcher):
         self._const_flow = None
         self._xinxiang = None
         self._zhanting = None
+        self._zhongliang = None
 
         # ── 读取激活项目，决定注册哪些命令 ───────────────────────────────
         active_project = get_active_project()
@@ -279,6 +281,13 @@ class CmdHandler(BaseCmdDispatcher):
             self._zhanting = ZhantingHandler(robots=self.robots)
             self.task_state_machine = self._zhanting.task_state_machine
             self._handler_map.update(self._zhanting.build_command_map())
+
+        # ZHONGLIANG：上位机 HTTP 告知有物料后，单机器人按图取瓶或放置。
+        # 不参与 ALL，避免和别的项目抢 PROCESS_BEGINS。
+        if active_project == "ZHONGLIANG":
+            self._zhongliang = ZhongliangHandler(robots=self.robots)
+            self.task_state_machine = self._zhongliang.task_state_machine
+            self._handler_map.update(self._zhongliang.build_command_map())
 
 
     def handle_pickup(self, cmd_data: Dict) -> Dict:
@@ -3081,37 +3090,29 @@ class CmdHandler(BaseCmdDispatcher):
     
     # ==================== 系统控制命令（TJSH 覆盖）====================
 
-    def handle_reset_system(self, cmd_data: Dict) -> Dict:
-        """
-        TJSH 特有重置逻辑：先清理本项目特有事件，再执行通用重置。
+    def _shutdown_projects(self) -> None:
+        """重置时停掉各项目的流程线程，并清理 TJSH 特有事件。
 
-        TJSH 额外步骤（在 super() 之前）：
-          - 清除 scan_enter_id_event / pick_from_opener_* 事件及其数据
+        各项目的 shutdown 互不影响，任一失败或没停干净只记日志：系统级中断已在
+        调用前触发，它们手里的设备调用都已被打断。
         """
-        if self._const_flow is not None:
+        for name, project in (("CONST_FLOW", self._const_flow),
+                              ("XINXIANG", self._xinxiang),
+                              ("ZHANTING", self._zhanting),
+                              ("ZHONGLIANG", self._zhongliang)):
+            if project is None:
+                continue
             try:
-                self._const_flow.shutdown()
-            except Exception:
-                pass
-        if self._xinxiang is not None:
-            try:
-                self._xinxiang.shutdown()
-            except Exception:
-                pass
-        if self._zhanting is not None:
-            if not self._zhanting.shutdown():
-                return make_error_response(
-                    ErrorCode.ROBOT_BUSY, "展厅动作尚未退出，请等待当前请求结束后再重置", cmd_id=cmd_data.get("cmd_id"),
-                )
-        # TJSH 特有事件清理
+                if project.shutdown() is False:
+                    logger.warning("命令处理器", f"{name} 流程线程未在等待时间内退出，按系统重置继续")
+            except Exception as e:  # noqa: BLE001
+                logger.exception_occurred("命令处理器", f"重置时关闭 {name}", e)
         self.scan_enter_id_event.clear()
         self.pick_from_opener_500_event.clear()
         self.pick_from_opener_250_event.clear()
         self.scan_enter_id_data = None
         self.pick_from_opener_500_data = None
         self.pick_from_opener_250_data = None
-        # 通用重置（断开机器人、重置状态机、重载配置等）
-        return super().handle_reset_system(cmd_data)
     
     def _execute_pickup_sequence(self, bottle: Any) -> bool:
         """执行拾取序列（内部辅助方法）"""

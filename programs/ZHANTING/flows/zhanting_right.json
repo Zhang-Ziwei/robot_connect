@@ -1,0 +1,362 @@
+{
+  "id": "zhanting_right",
+  "name": "右侧机台：分液、检测、关盖",
+  "description": "右侧机器人 B，试剂瓶已经放在它面前之后调用。这是原来的并行流程，不是现在单机台主图里改成前后衔接的那一版：第二杯分液和检测放料一起做，齐了之后关盖归位和检测倒液再一起做。二维码读进 qr_codes。",
+  "version": 1,
+  "enabled": false,
+  "start": "pure_1",
+  "context_vars": {},
+  "role": "subflow",
+  "layout": {
+    "direction": "TB"
+  },
+  "var_scope": {},
+  "nodes": [
+    {
+      "id": "pure_1",
+      "type": "send_operation",
+      "label": "操作：第一杯分液并放到旋转机构",
+      "params": {
+        "robot_id": "robot_b",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pure_water",
+        "timeout": 1200,
+        "extra_params": {
+          "cube": 1
+        }
+      },
+      "x": 80,
+      "y": 180
+    },
+    {
+      "id": "parallel_dispense",
+      "type": "parallel",
+      "label": "并行：第二杯分液／检测放料移位",
+      "params": {
+        "branches": [
+          "pure_2",
+          "detect_dispense"
+        ]
+      },
+      "x": 80,
+      "y": 320
+    },
+    {
+      "id": "pure_2",
+      "type": "send_operation",
+      "label": "操作：第二杯分液、放杯并放下试剂瓶",
+      "params": {
+        "robot_id": "robot_b",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pure_water",
+        "timeout": 1200,
+        "extra_params": {
+          "cube": 2
+        }
+      },
+      "x": 80,
+      "y": 460
+    },
+    {
+      "id": "detect_dispense",
+      "type": "plc_handshake",
+      "label": "PLC：检测放料移位并等状态 2",
+      "params": {
+        "command": "detect_dispense",
+        "state": "detect_state",
+        "ready_value": 1,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 2
+      },
+      "x": 420,
+      "y": 460
+    },
+    {
+      "id": "dispense_join",
+      "type": "noop",
+      "label": "第二杯分液和放料移位均完成",
+      "params": {
+        "join": "all"
+      },
+      "x": 260,
+      "y": 680
+    },
+    {
+      "id": "parallel_finish",
+      "type": "parallel",
+      "label": "并行：关盖归位／检测倒液",
+      "params": {
+        "branches": [
+          "arm_close",
+          "detect_finish"
+        ]
+      },
+      "x": 240,
+      "y": 1440
+    },
+    {
+      "id": "arm_close",
+      "type": "send_http",
+      "label": "机械臂：从桌面抓试剂瓶到关盖器",
+      "params": {
+        "url": "{{arm_url}}",
+        "method": "POST",
+        "body": {
+          "task": "{{arm_tasks.bottle_to_closer}}",
+          "extra_params": {}
+        },
+        "timeout": 120,
+        "success_field": "{{arm_success_field}}",
+        "success_value": "{{arm_success_value}}",
+        "result_var": "arm_close_load_response"
+      },
+      "x": 40,
+      "y": 1580
+    },
+    {
+      "id": "close",
+      "type": "plc_handshake",
+      "label": "PLC：关盖启动并等完成",
+      "params": {
+        "command": "close_start",
+        "state": "close_state",
+        "ready_value": 1,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 3
+      },
+      "x": 40,
+      "y": 1720
+    },
+    {
+      "id": "arm_return",
+      "type": "send_http",
+      "label": "机械臂：取瓶放回上料位",
+      "params": {
+        "url": "{{arm_url}}",
+        "method": "POST",
+        "body": {
+          "task": "{{arm_tasks.closer_to_loading}}",
+          "extra_params": {}
+        },
+        "timeout": 120,
+        "success_field": "{{arm_success_field}}",
+        "success_value": "{{arm_success_value}}",
+        "result_var": "arm_return_response"
+      },
+      "x": 40,
+      "y": 1860
+    },
+    {
+      "id": "close_finish",
+      "type": "plc_handshake",
+      "label": "PLC：关盖取料完成",
+      "params": {
+        "command": "close_finish",
+        "state": "close_state",
+        "ready_value": 3,
+        "timeout": 120,
+        "reset_after": true,
+        "pulse_seconds": 0.2
+      },
+      "x": 40,
+      "y": 2000
+    },
+    {
+      "id": "detect_start",
+      "type": "plc_handshake",
+      "label": "PLC：检测启动并等检测完成 4",
+      "params": {
+        "command": "detect_start",
+        "state": "detect_state",
+        "ready_value": 2,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 4
+      },
+      "x": 300,
+      "y": 820
+    },
+    {
+      "id": "pour_1",
+      "type": "send_operation",
+      "label": "操作：取第一杯并倒废液",
+      "params": {
+        "robot_id": "robot_b",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pour_water",
+        "timeout": 1200,
+        "extra_params": {
+          "cube": 1
+        }
+      },
+      "x": 300,
+      "y": 960
+    },
+    {
+      "id": "detect_pick",
+      "type": "plc_handshake",
+      "label": "PLC：检测取料移位并等移位完成 5",
+      "params": {
+        "command": "detect_pick",
+        "state": "detect_state",
+        "ready_value": 4,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 5
+      },
+      "x": 300,
+      "y": 1100
+    },
+    {
+      "id": "pour_2",
+      "type": "send_operation",
+      "label": "操作：取第二杯并倒废液",
+      "params": {
+        "robot_id": "robot_b",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pour_water",
+        "timeout": 1200,
+        "extra_params": {
+          "cube": 2
+        }
+      },
+      "x": 300,
+      "y": 1240
+    },
+    {
+      "id": "detect_finish",
+      "type": "plc_handshake",
+      "label": "PLC：检测取料完成并等就绪",
+      "params": {
+        "command": "detect_finish",
+        "state": "detect_state",
+        "ready_value": 5,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 1
+      },
+      "x": 460,
+      "y": 1580
+    },
+    {
+      "id": "finish_join",
+      "type": "noop",
+      "label": "关盖归位和检测倒液均完成",
+      "params": {
+        "join": "all"
+      },
+      "x": 240,
+      "y": 2160
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_pure_1",
+      "source": "pure_1",
+      "target": "parallel_dispense",
+      "when": "success"
+    },
+    {
+      "id": "e_par_pure_2",
+      "source": "parallel_dispense",
+      "target": "pure_2",
+      "when": "branch"
+    },
+    {
+      "id": "e_par_detect",
+      "source": "parallel_dispense",
+      "target": "detect_dispense",
+      "when": "branch"
+    },
+    {
+      "id": "e_pure_2_join",
+      "source": "pure_2",
+      "target": "dispense_join",
+      "when": "success"
+    },
+    {
+      "id": "e_detect_join",
+      "source": "detect_dispense",
+      "target": "dispense_join",
+      "when": "success"
+    },
+    {
+      "id": "e_par_close",
+      "source": "parallel_finish",
+      "target": "arm_close",
+      "when": "branch"
+    },
+    {
+      "id": "e_arm_close",
+      "source": "arm_close",
+      "target": "close",
+      "when": "success"
+    },
+    {
+      "id": "e_close",
+      "source": "close",
+      "target": "arm_return",
+      "when": "success"
+    },
+    {
+      "id": "e_arm_return",
+      "source": "arm_return",
+      "target": "close_finish",
+      "when": "success"
+    },
+    {
+      "id": "e_close_join",
+      "source": "close_finish",
+      "target": "finish_join",
+      "when": "success"
+    },
+    {
+      "id": "e_detect_start",
+      "source": "detect_start",
+      "target": "pour_1",
+      "when": "success"
+    },
+    {
+      "id": "e_pour_1",
+      "source": "pour_1",
+      "target": "detect_pick",
+      "when": "success"
+    },
+    {
+      "id": "e_detect_pick",
+      "source": "detect_pick",
+      "target": "pour_2",
+      "when": "success"
+    },
+    {
+      "id": "e_detect_finish_join",
+      "source": "detect_finish",
+      "target": "finish_join",
+      "when": "success"
+    },
+    {
+      "id": "e_1794470510570",
+      "source": "parallel_finish",
+      "target": "detect_finish",
+      "when": "branch"
+    },
+    {
+      "id": "e_1794470578962",
+      "source": "dispense_join",
+      "target": "detect_start",
+      "when": "default"
+    },
+    {
+      "id": "e_1794470601839",
+      "source": "pour_2",
+      "target": "parallel_finish",
+      "when": "success"
+    }
+  ]
+}

@@ -44,13 +44,13 @@ _LOG = "PoseLoader"
 # 都不参与 "ALL" 模式（避免在 ALL 下悄悄抢走原项目的命令）。
 SUPPORTED_PROJECTS = frozenset({
     "TJSH", "ATC", "WRC", "WRC_FLOW", "AJL", "WAIC", "KAIAO", "KAIAO_FLOW",
-    "CONST_FLOW", "XINXIANG", "ZHANTING", "ALL",
+    "CONST_FLOW", "XINXIANG", "ZHANTING", "ZHONGLIANG", "ALL",
 })
 
 # 允许在 robot_config.json 里新增 defaults 之外点位的项目（见 load_nav_poses 的
 # allow_extra_keys 参数）。这些项目支持在图形编辑器里增删点位，配置里多出来的 key
 # 是正常操作而非拼写错误。这里要与各项目 constants.py 里传的 allow_extra_keys 保持一致。
-ALLOW_EXTRA_POSE_KEYS_PROJECTS = frozenset({"WRC_FLOW", "KAIAO", "KAIAO_FLOW", "CONST_FLOW", "XINXIANG", "ZHANTING"})
+ALLOW_EXTRA_POSE_KEYS_PROJECTS = frozenset({"WRC_FLOW", "KAIAO", "KAIAO_FLOW", "CONST_FLOW", "XINXIANG", "ZHANTING", "ZHONGLIANG"})
 
 # ── 项目配置优先级路径（共用于 active_project 与 navigation_poses）─────────
 _DOCKER_EXTERNAL_CONFIG = "/config/robot_config.json"
@@ -71,7 +71,7 @@ def get_active_project() -> str:
            （DEFAULT_ACTIVE_PROJECT，本地开发时修改此处切换项目）
 
     返回值：
-        "TJSH" / "ATC" / "WRC" / "WRC_FLOW" / "AJL" / "WAIC" / "KAIAO" / "KAIAO_FLOW" / "CONST_FLOW" / "XINXIANG" / "ALL"
+        "TJSH" / "ATC" / "WRC" / "WRC_FLOW" / "AJL" / "WAIC" / "KAIAO" / "KAIAO_FLOW" / "CONST_FLOW" / "XINXIANG" / "ZHANTING" / "ZHONGLIANG" / "ALL"
     """
     # 优先级 1：Docker 外部挂载配置
     try:
@@ -114,6 +114,21 @@ _DOCKER_CONFIG = "/config/robot_config.json"
 
 # infrastructure 目录内的兜底配置
 _INFRA_CONFIG = os.path.join(os.path.dirname(__file__), "robot_config.json")
+_PROGRAMS_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "programs"))
+
+
+def kaiao_pose_config_dir(project: str) -> Optional[str]:
+    """
+    navigation_poses.KAIAO 写在哪份项目配置里。
+
+    KAIAO_FLOW 的图形化配置已包含全部点位，读 programs/KAIAO_FLOW。
+    KAIAO 仍读 programs/KAIAO。ALL 不指定项目目录，只搜 /config 和 infrastructure。
+    """
+    if project == "KAIAO_FLOW":
+        return os.path.join(_PROGRAMS_DIR, "KAIAO_FLOW")
+    if project == "KAIAO":
+        return os.path.join(_PROGRAMS_DIR, "KAIAO")
+    return None
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -334,6 +349,13 @@ def reload_active_project_nav_poses() -> None:
             "ZHANTING", ZhantingNav, _ZHANTING_POSE_DEFAULTS, os.path.dirname(zhanting_c.__file__),
         ))
 
+    if project == "ZHONGLIANG":
+        from programs.ZHONGLIANG.constants import NavigationPose as ZhongliangNav, _ZHONGLIANG_POSE_DEFAULTS
+        import programs.ZHONGLIANG.constants as zhongliang_c
+        targets.append((
+            "ZHONGLIANG", ZhongliangNav, _ZHONGLIANG_POSE_DEFAULTS, os.path.dirname(zhongliang_c.__file__),
+        ))
+
     if project == "CONST_FLOW":
         from programs.CONST_FLOW.constants import (
             NavigationPose as CONSTNav, _CONST_POSE_DEFAULTS,
@@ -365,12 +387,11 @@ def reload_active_project_nav_poses() -> None:
 
     if project in ("ALL", "KAIAO", "KAIAO_FLOW"):
         from programs.KAIAO.constants import NavigationPose as KAIAONav, _KAIAO_POSE_DEFAULTS
-        import programs.KAIAO.constants as kaiao_c
         targets.append((
             "KAIAO",
             KAIAONav,
             _KAIAO_POSE_DEFAULTS,
-            os.path.dirname(kaiao_c.__file__) if project in ("KAIAO", "KAIAO_FLOW") else None,
+            kaiao_pose_config_dir(project),
         ))
 
     if project in ("ALL", "WAIC"):

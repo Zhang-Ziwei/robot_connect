@@ -55,7 +55,15 @@ class CommandHTTPHandler(BaseHTTPRequestHandler):
                 print(f"完整数据: {json.dumps(cmd_data, ensure_ascii=False, indent=2)}")
                 print("="*70 + "\n")
         
-            logger.info("HTTP服务器", f"收到命令: {cmd_data.get('cmd_type')} (ID: {cmd_data.get('cmd_id')})")
+            cmd_type = cmd_data.get("cmd_type")
+            cmd_id = str(cmd_data.get("cmd_id") or "")
+            source = ""
+            if cmd_type == "GET_TASK_STATE" and cmd_id.startswith("flow_editor_"):
+                source = (
+                    " 来源: 图形化编辑器刷新「机器人状态」"
+                    "（GET /runtime-state 转发），不是重置系统，也不执行流程节点"
+                )
+            logger.info("HTTP服务器", f"收到命令: {cmd_type} (ID: {cmd_id}){source}")
             
             # 检查是否使用队列模式
             if CommandHTTPHandler.use_queue and CommandHTTPHandler.task_queue:

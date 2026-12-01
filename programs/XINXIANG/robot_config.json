@@ -37,6 +37,7 @@
     },
     "navigation_map": {
         "auto_set_on_connect": true,
+        "auto_set_localization": true,
         "wait_idle_timeout": 60,
         "service_timeout": 30,
         "skip_if_same": true

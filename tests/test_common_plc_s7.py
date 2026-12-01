@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from plc_controller import common_plc
 from plc_controller.common_plc import PlcConfigurationError, S7PlcClient
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
@@ -25,16 +26,27 @@ class FakeS7Transport:
         self.db = {2: bytearray(size)}
         self.reads = []
         self.writes = []
+        self.connects = 0
         self.connected = False
+        self.fail_reads = 0
+        self.fail_write_calls = set()
+        self._write_calls = 0
 
     def connect(self, host, rack, slot, tcp_port=102):  # noqa: ARG002
+        self.connects += 1
         self.connected = True
 
     def db_read(self, db, start, size):
+        if self.fail_reads:
+            self.fail_reads -= 1
+            raise RuntimeError("b' TCP : Unreachable peer'")
         self.reads.append((db, start, size))
         return bytes(self.db[db][start:start + size])
 
     def db_write(self, db, start, data):
+        self._write_calls += 1
+        if self._write_calls in self.fail_write_calls:
+            raise RuntimeError("b' ISO : An error occurred during recv TCP : Connection timed out'")
         self.writes.append((db, start, bytes(data)))
         self.db[db][start:start + len(data)] = data
         return 0
@@ -102,6 +114,54 @@ def test_read_bool_reads_its_own_bit(client):
     transport.db[2][0] = 0
     struct.pack_into(">h", transport.db[2], 4, 3)
     assert plc.read("close_state") == 3
+
+
+def test_wait_keeps_polling_after_a_recv_timeout(client):
+    plc, transport = client
+    transport.fail_reads = 1
+    struct.pack_into(">h", transport.db[2], 6, 2)
+    assert plc.wait("detect_state", 2, timeout=1, poll=0.01) is True
+    assert transport.connects == 2
+
+
+def test_output_reset_retries_after_a_recv_timeout(client):
+    """清零写的回包丢失时再试，成功后输出位是 0，邻位保持不变。"""
+    common_plc._OUTPUT_RESET_PAUSE = 0.01
+    plc, transport = client
+    transport.db[2][0] = 0b0000_0001
+    struct.pack_into(">h", transport.db[2], 2, 3)
+    transport.fail_write_calls = {2}
+    assert plc.handshake(
+        "open_finish", "open_state", ready_value=3,
+        timeout=2, pulse_seconds=0.01, poll=0.01,
+    ) is True
+    assert transport.db[2][0] == 0b0000_0001
+    assert transport.connects == 2
+
+
+def test_output_reset_reports_after_repeated_timeouts(client):
+    common_plc._OUTPUT_RESET_PAUSE = 0.01
+    plc, transport = client
+    struct.pack_into(">h", transport.db[2], 2, 3)
+    transport.fail_write_calls = {2, 3, 4, 5}
+    with pytest.raises(Exception, match="清零失败"):
+        plc.handshake(
+            "open_finish", "open_state", ready_value=3,
+            timeout=2, pulse_seconds=0.01, poll=0.01,
+        )
+    assert transport._write_calls == 5
+    assert transport.connects == 4
+
+
+def test_unreachable_peer_drops_the_session_so_the_next_read_reconnects(client):
+    plc, transport = client
+    plc.read("open_state")
+    assert transport.connects == 1
+    transport.fail_reads = 1
+    with pytest.raises(Exception, match="Unreachable peer"):
+        plc.read("open_state")
+    assert plc.read("open_state") == 0
+    assert transport.connects == 2
 
 
 def test_read_int_uses_configured_byte(client):

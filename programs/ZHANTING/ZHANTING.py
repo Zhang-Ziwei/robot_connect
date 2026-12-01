@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import os
 import threading
+import time
 from urllib.parse import urlsplit
 
 from core.flow_engine import FlowEngine, SignalBus
@@ -23,10 +24,23 @@ _LOG = "ZHANTING"
 _EXTERNAL_FLOWS_DIR = "/config/flows"
 _LOCAL_FLOWS_DIR = os.path.join(os.path.dirname(__file__), "flows")
 _FLOW_ROBOT_ID = "robot_a"
+_FLOW_ROBOT_IDS = ("robot_a", "robot_b")
 
 
 def load_flow(flow_id):
     return _store_load_flow(flow_id, _LOCAL_FLOWS_DIR, _EXTERNAL_FLOWS_DIR)
+
+
+def _plc_device_configs():
+    """定容仪、滴定仪等额外 PLC。不在这里建连接，第一个用到的节点才连。"""
+    config = load_config() or {}
+    devices = config.get("plc_devices") or {}
+    if not isinstance(devices, dict):
+        raise PlcConfigurationError("plc_devices 必须是对象")
+    return {
+        name: cfg for name, cfg in devices.items()
+        if isinstance(name, str) and name and isinstance(cfg, dict) and cfg.get("enabled") is not False
+    }
 
 
 def _prepare_run():
@@ -67,7 +81,7 @@ def _prepare_run():
 class ZhantingHandler:
     def __init__(self, robots):
         self.robots = robots or {}
-        self.task_state_machine = ParallelTaskStateMachine([_FLOW_ROBOT_ID])
+        self.task_state_machine = ParallelTaskStateMachine(list(_FLOW_ROBOT_IDS))
         self._lifecycle_lock = threading.RLock()
         self._pause_event = threading.Event()
         self._pause_event.set()
@@ -79,6 +93,12 @@ class ZhantingHandler:
         self._closed = False
         self._plc = None
         self._handlers = {}
+        self._quiet_counts = {}
+        self._quiet_since = None
+        self._quiet_beat = None
+        self._quiet_label = ""
+        self._wait_line_open = False
+        self._wait_line_width = 0
         if self._get_robot(_FLOW_ROBOT_ID) is not None and not get_require_process_begins():
             error = self._launch({})
             if error:
@@ -90,15 +110,97 @@ class ZhantingHandler:
     def _running(self):
         return self._process_active or bool(self._engine_thread and self._engine_thread.is_alive())
 
+    # 轮询里反复经过的节点。第一次照常打印，之后在同一行刷新已等待秒数。
+    _QUIET_REPEAT_TYPES = {"condition", "delay", "set_variable", "plc_read"}
+    _QUIET_REFRESH_SECONDS = 1
+
+    def _finish_wait_line(self):
+        if not self._wait_line_open:
+            return
+        print(flush=True)
+        self._wait_line_open = False
+        self._wait_line_width = 0
+
+    def _refresh_wait_line(self, text):
+        width = max(len(text), self._wait_line_width)
+        self._wait_line_width = width
+        print("\r" + text.ljust(width), end="", flush=True)
+        self._wait_line_open = True
+
+    def _note_quiet_repeat(self, node_id, status, record, label):
+        """等待循环的重复步骤不刷屏。返回 True 表示这一条已经处理完。"""
+        if record.type not in self._QUIET_REPEAT_TYPES:
+            self._finish_wait_line()
+            self._quiet_counts = {}
+            self._quiet_since = None
+            self._quiet_beat = None
+            self._quiet_label = ""
+            return False
+        if record.type == "condition":
+            self._quiet_label = label
+        if status != "running":
+            repeat = self._quiet_counts.get(node_id, 0) > 1
+            return repeat and not (status == "failure" and record.type != "condition")
+        count = self._quiet_counts.get(node_id, 0) + 1
+        self._quiet_counts[node_id] = count
+        if count == 1:
+            self._finish_wait_line()
+            return False
+        now = time.monotonic()
+        if self._quiet_since is None:
+            self._quiet_since = now
+            self._quiet_beat = now
+        if now - self._quiet_beat >= self._QUIET_REFRESH_SECONDS:
+            self._quiet_beat = now
+            waited = max(1, int(now - self._quiet_since))
+            waiting = self._quiet_label or label
+            self._refresh_wait_line(f"… 仍在等待：{waiting}（已等待 {waited} 秒）")
+        return True
+
     def _on_node_event(self, node_id, status, record):
         if record.type not in ("noop", "condition", "delay"):
             logger.info(_LOG, f"节点 {node_id}({record.type}) [{record.label}] {status} {record.message}")
+        # 操作和导航自己会把过程打到 stdout。其余功能块只写错误日志，
+        # 主程序输出里看不出跑到哪一步，这里补一行。
+        if record.type in ("send_operation", "navigate"):
+            return
+        label = (record.label or "").strip() or node_id
+        if self._note_quiet_repeat(node_id, status, record, label):
+            return
+        if status == "running":
+            print(f"▶ {label}{self._step_hint(node_id, record.type)}", flush=True)
+        elif status == "failure" and record.type != "condition":
+            print(f"✗ {label}：{record.message or '失败'}", flush=True)
+        elif status == "success" and (
+            record.message or record.type == "send_http" or str(record.type).startswith("plc_")
+        ):
+            detail = f"：{record.message}" if record.message else ""
+            print(f"✓ {label}{detail}", flush=True)
 
-    def _run_engine(self, engine, context, plc, pending, active_calls):
+    def _step_hint(self, node_id, node_type):
+        engine = self._engine
+        node = engine._nodes.get(node_id) if engine is not None else None
+        params = node.params if node is not None else {}
+        if node_type == "wait_for_command":
+            event = params.get("event_name") or ""
+            return f"，等待命令 {event}" if event else ""
+        if node_type == "update_step":
+            message = params.get("message") or params.get("step") or ""
+            return f"：{message}" if message else ""
+        return ""
+
+    def _run_engine(self, engine, context, plc, pending, active_calls, device_configs=None):
+        device_clients = {}
         try:
             result = engine.run(
                 initial_context=context,
-                extra={"stop_event": engine.stop_event, "robots": self.robots, "plc_client": plc},
+                extra={
+                    "stop_event": engine.stop_event,
+                    "robots": self.robots,
+                    "plc_client": plc,
+                    "plc_device_configs": device_configs or {},
+                    "_plc_device_clients": device_clients,
+                },
             )
             logger.info(_LOG, f"流程执行结束: status={result.status} message={result.message}")
             if engine.stop_event.is_set() or result.status == "stopped":
@@ -117,12 +219,18 @@ class ZhantingHandler:
                 engine.pause_event.set()
                 while active_calls[0]:
                     pending.wait(timeout=0.2)
+            for item in device_clients.values():
+                try:
+                    item.close()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(_LOG, f"关闭 PLC 设备连接失败: {exc}")
             try:
                 plc.close()
             except Exception as exc:  # noqa: BLE001
                 logger.warning(_LOG, f"关闭 PLC 连接失败: {exc}")
             with self._lifecycle_lock:
-                self.task_state_machine.mark_robot_done(_FLOW_ROBOT_ID)
+                for rid in _FLOW_ROBOT_IDS:
+                    self.task_state_machine.mark_robot_done(rid)
                 self._process_active = False
                 self._plc = None
 
@@ -177,7 +285,7 @@ class ZhantingHandler:
                     signal_bus.fire("PROCESS_BEGINS", data=params)
                 thread = threading.Thread(
                     target=self._run_engine,
-                    args=(engine, context, plc, pending, active_calls),
+                    args=(engine, context, plc, pending, active_calls, _plc_device_configs()),
                     daemon=True, name="ZHANTING-engine",
                 )
                 self._stop_event, self._pause_event, self._signal_bus = stop_event, pause_event, signal_bus
@@ -195,7 +303,11 @@ class ZhantingHandler:
             return None
 
     def shutdown(self):
-        """请求停止并等待在途调用；返回 False 时上层应保留本处理器，禁止重建。"""
+        """请求停止并等待在途调用，返回引擎线程是否已退出。
+
+        返回 False 不会阻止 RESET_SYSTEM：重置先触发系统级中断，在途的机器人、
+        HTTP、PLC 调用都会立即失败，线程随后自行退出。
+        """
         with self._lifecycle_lock:
             self._closed = True
             self._stop_event.set()

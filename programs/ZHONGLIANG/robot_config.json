@@ -1,0 +1,46 @@
+{
+    "_comment": "中粮图形化流程。active_project 设为 ZHONGLIANG，或把本文件挂到 /config/robot_config.json。导航坐标是占位，现场用编辑器「点位」改成实测值。上位机通知地址填 zhongliang.upper_url，响应 JSON 要带 success=true，表示这次通知已经处理完。",
+    "active_project": "ZHONGLIANG",
+    "robots": {
+        "robot_a": {
+            "host": "127.0.0.1",
+            "port": "9090",
+            "robot_type": "robot_a",
+            "enabled": true,
+            "navigation_map": ""
+        }
+    },
+    "http_server": {
+        "port": 8090
+    },
+    "flow_api_server": {
+        "enabled": true,
+        "port": 8099
+    },
+    "flow_control": {
+        "require_process_begins": true
+    },
+    "navigation_map": {
+        "auto_set_on_connect": false,
+        "auto_set_localization": false,
+        "wait_idle_timeout": 60,
+        "service_timeout": 30,
+        "skip_if_same": true
+    },
+    "navigation_localization": {
+        "auto_set_after_map": false
+    },
+    "navigation_poses": {
+        "ZHONGLIANG": {
+            "A": [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]],
+            "D": [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]],
+            "C": [[2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]],
+            "home": [[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]],
+            "charge": [[0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0]]
+        }
+    },
+    "zhongliang": {
+        "_comment": "调度通知上位机的地址。结束指令和 C 点料箱已满都 POST 到这里。",
+        "upper_url": ""
+    }
+}

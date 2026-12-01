@@ -57,10 +57,11 @@
     },
     {
       "id": "a_abort_a",
-      "type": "abort_flow",
+      "type": "fail_flow",
       "label": "抓零件A失败，结束",
       "params": {
-        "message": "pick_up_component_A 失败"
+        "message": "pick_up_component_A 失败",
+        "scope": "run"
       },
       "x": 640,
       "y": 240
@@ -123,10 +124,11 @@
     },
     {
       "id": "a_abort_b",
-      "type": "abort_flow",
+      "type": "fail_flow",
       "label": "抓零件B失败，结束",
       "params": {
-        "message": "pick_up_component_B 失败"
+        "message": "pick_up_component_B 失败",
+        "scope": "run"
       },
       "x": 360,
       "y": 560

@@ -1,0 +1,25 @@
+{
+  "id": "zhanting_iso_reset",
+  "name": "定容仪：取瓶后复位",
+  "description": "机器人取走容量瓶之后调用。位号 60 写 0，设备从完成回到就绪。初始化不在这里做。",
+  "version": 1,
+  "enabled": false,
+  "start": "iso_reset",
+  "context_vars": {},
+  "nodes": [
+    {
+      "id": "iso_reset",
+      "type": "plc_write",
+      "label": "定容仪：完成后复位",
+      "params": {
+        "device": "iso",
+        "point": "command",
+        "value": 0
+      },
+      "x": 80,
+      "y": 80
+    }
+  ],
+  "edges": [],
+  "role": "subflow"
+}

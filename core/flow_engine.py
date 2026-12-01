@@ -68,6 +68,7 @@ FlowEngine 把"流程骨架"（先做什么、什么并行、什么等待、失�
     wait_for_command—— 阻塞等待外部通过 SignalBus.fire() 触发的信号（比如 NEXT_STEP 命令）
     sub_flow        —— 调用另一个已注册的流程（通过构造函数传入的 flow_loader 获取）
     noop            —— 占位；作为并行汇合点时用 params.join（all/any）
+    fail_flow       —— 终点：本张图以失败结束，失败原因取 params.message（支持模板）
 
 需要项目自行注册 handler 的"动作类"节点类型（示例，实际类型名由项目自己定义）：
     navigate / send_operation / plc_action / update_step ...
@@ -83,6 +84,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
+from infrastructure import system_interrupt
 from infrastructure.error_logger import get_error_logger
 
 logger = get_error_logger()
@@ -94,7 +96,7 @@ _TEMPLATE_RE = re.compile(r"\{\{\s*([A-Za-z0-9_.]+)\s*\}\}")
 # 内置节点类型（不需要外部注册 handler）
 _BUILTIN_TYPES = frozenset({
     "condition", "set_variable", "delay", "parallel", "wait_for_command",
-    "sub_flow", "noop",
+    "sub_flow", "noop", "fail_flow", "get_field", "list_get", "list_update",
 })
 
 # 内部会执行其它节点的内置类型，派发时额外接收主 trace 用于登记。
@@ -128,6 +130,14 @@ _CONDITION_OPS = {
 
 class FlowStopped(Exception):
     """内部信号：流程被 stop_event 中断，非错误，用于跳出执行循环。"""
+
+
+class FlowRunFailed(Exception):
+    """「流程失败」选择了整个流程：停掉所有支路，但结局仍是 failed 而不是 stopped。"""
+
+    def __init__(self, message: str):
+        self.message = message
+        super().__init__(message)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -236,20 +246,85 @@ class SignalBus:
 # 上下文（运行期共享状态，线程安全）
 # ──────────────────────────────────────────────────────────────────────────────
 
+# 变量可见性，与类的访问级别一致。没写 var_scope 的旧图保持「父子流程互相看见」。
+SCOPE_PRIVATE = "private"        # 仅当前流程。子流程和其它流程不能直接访问
+SCOPE_PROTECTED = "protected"    # 当前流程、同一次运行里的同项目流程、子流程。改完立刻可见
+SCOPE_PUBLIC = "public"          # 所有流程。改完立刻可见
+_SCOPE_ALIASES = {
+    "graph": SCOPE_PRIVATE,
+    "auto": SCOPE_PRIVATE,
+    "child": SCOPE_PROTECTED,
+    "static": SCOPE_PROTECTED,
+    "global": SCOPE_PUBLIC,
+    "extern": SCOPE_PUBLIC,
+    SCOPE_PRIVATE: SCOPE_PRIVATE,
+    SCOPE_PROTECTED: SCOPE_PROTECTED,
+    SCOPE_PUBLIC: SCOPE_PUBLIC,
+}
+_SCOPE_VALUES = (SCOPE_PRIVATE, SCOPE_PROTECTED, SCOPE_PUBLIC)
+_MISSING = object()
+
+
+def variable_scopes(graph: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """读取流程图上的 var_scope。非法取值忽略。"""
+    raw = (graph or {}).get("var_scope") or {}
+    if not isinstance(raw, dict):
+        return {}
+    scopes: Dict[str, str] = {}
+    for key, value in raw.items():
+        name = str(key).strip()
+        scope = _SCOPE_ALIASES.get(value)
+        if name and scope:
+            scopes[name] = scope
+    return scopes
+
+
 class FlowContext:
     """
     流程运行期共享的上下文对象。
 
     - ``variables``：流程变量（节点参数里的 ``{{var}}`` 模板从这里取值）。
+    - ``scopes``：变量可见性。private 只留在本图，protected / public 进共享字典。
+    - ``protected`` / ``globals``：同一次运行共用的受保护变量和公共变量，子流程拿到的是同一个对象。
     - ``robot`` / ``robot_id`` / 项目自定义的其它引用（state_machine、slot_tracker
       等）都可以塞进 ``extra``，供各项目自己的 handler 使用；引擎不关心其内容。
     - 所有读写都加锁，允许并行分支节点同时访问。
     """
 
-    def __init__(self, variables: Optional[Dict[str, Any]] = None, extra: Optional[Dict[str, Any]] = None):
+    def __init__(self, variables: Optional[Dict[str, Any]] = None, extra: Optional[Dict[str, Any]] = None,
+                 scopes: Optional[Dict[str, str]] = None, globals_: Optional[Dict[str, Any]] = None,
+                 protected_: Optional[Dict[str, Any]] = None):
         self._lock = threading.RLock()
         self.variables: Dict[str, Any] = dict(variables or {})
         self.extra: Dict[str, Any] = dict(extra or {})
+        self.scopes: Dict[str, str] = dict(scopes or {})
+        self.globals: Dict[str, Any] = globals_ if globals_ is not None else {}
+        self.protected: Dict[str, Any] = protected_ if protected_ is not None else {}
+        for name, scope in list(self.scopes.items()):
+            if scope == SCOPE_PUBLIC and name in self.variables and name not in self.globals:
+                self.globals[name] = self.variables.pop(name)
+            elif scope == SCOPE_PROTECTED and name in self.variables and name not in self.protected:
+                self.protected[name] = self.variables.pop(name)
+
+    def _scope_of(self, name: str) -> Optional[str]:
+        scope = self.scopes.get(name)
+        if scope in _SCOPE_VALUES:
+            return scope
+        if name in self.globals:
+            return SCOPE_PUBLIC
+        if name in self.protected:
+            return SCOPE_PROTECTED
+        return None
+
+    def _read_exact(self, name: str) -> Any:
+        scope = self._scope_of(name)
+        if scope == SCOPE_PUBLIC and name in self.globals:
+            return self.globals[name]
+        if scope == SCOPE_PROTECTED and name in self.protected:
+            return self.protected[name]
+        if name in self.variables:
+            return self.variables[name]
+        return _MISSING
 
     def get(self, name: str, default: Any = None) -> Any:
         """
@@ -259,11 +334,17 @@ class FlowContext:
         新增字段不必再改 Python。
         """
         with self._lock:
-            if name in self.variables:
-                return self.variables[name]
+            found = self._read_exact(name)
+            if found is not _MISSING:
+                return found
             if "." not in name:
                 return default
             cur: Any = self.variables
+            root = name.split(".", 1)[0]
+            if root in self.globals:
+                cur = self.globals
+            elif root in self.protected:
+                cur = self.protected
             for part in name.split("."):
                 if isinstance(cur, dict) and part in cur:
                     cur = cur[part]
@@ -273,15 +354,33 @@ class FlowContext:
 
     def set(self, name: str, value: Any):
         with self._lock:
+            scope = self._scope_of(name)
+            if scope == SCOPE_PUBLIC:
+                self.globals[name] = value
+                self.variables.pop(name, None)
+                self.scopes[name] = SCOPE_PUBLIC
+                return
+            if scope == SCOPE_PROTECTED:
+                self.protected[name] = value
+                self.variables.pop(name, None)
+                self.scopes[name] = SCOPE_PROTECTED
+                return
             self.variables[name] = value
 
     def update(self, values: Dict[str, Any]):
-        with self._lock:
-            self.variables.update(values or {})
+        for key, value in (values or {}).items():
+            self.set(key, value)
 
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
-            return dict(self.variables)
+            merged = dict(self.variables)
+            for name, value in self.protected.items():
+                if self.scopes.get(name) != SCOPE_PRIVATE:
+                    merged[name] = value
+            for name, value in self.globals.items():
+                if self.scopes.get(name) != SCOPE_PRIVATE:
+                    merged[name] = value
+            return merged
 
     # ── 模板渲染 ─────────────────────────────────────────────────────────────
     def render(self, value: Any) -> Any:
@@ -360,6 +459,9 @@ class FlowEngine:
         self.handlers = dict(handlers or {})
         self.pause_event = pause_event
         self.stop_event = stop_event
+        # 系统重置也要让引擎停下，且不依赖项目在重置时记得 set 自己的 stop_event。
+        # run() 每次开跑时重新取，保证上一次重置不会把新一轮挡住。
+        self._system_stop = system_interrupt.token()
         self.on_event = on_event
         self.flow_loader = flow_loader
         self.signal_bus = signal_bus or SignalBus()
@@ -439,6 +541,9 @@ class FlowEngine:
                         errors.append(f"parallel 节点 {node_id} 的分支起点 '{b}' 不存在")
             if node.type == "wait_for_command" and "event_name" not in node.params:
                 errors.append(f"wait_for_command 节点 {node_id} 缺少 params.event_name")
+            if node.type == "fail_flow" and self._edges_by_source.get(node_id):
+                # 失败出边会把「判定失败」变成继续往下走，等于这块没放。
+                errors.append(f"流程失败节点 {node.label or node_id} 是终点，不能再连出边")
 
         for src, edges in self._edges_by_source.items():
             if src not in node_ids:
@@ -460,8 +565,29 @@ class FlowEngine:
         max_steps 是安全阀（防止图配置错误导致死循环把线程堵死），默认十万步，
         真实业务流程正常执行数十到数百步就会结束一轮或进入下一次循环等待。
         """
-        ctx = FlowContext(variables={**self.graph.get("context_vars", {}), **(initial_context or {})},
-                        extra=extra or {})
+        self._system_stop = system_interrupt.token()
+        # 子流程进来之前会被标成沿用父流程的失败标志。最外层每次运行换一个新标志，
+        # 否则上一次「整个流程失败」会让下一次一点就停。
+        owns_run_failure = not getattr(self, "_run_failure_from_parent", False)
+        if owns_run_failure:
+            self._run_failure = {"message": "", "event": threading.Event()}
+        merged_extra = dict(extra or {})
+        merged_extra.setdefault("signal_bus", self.signal_bus)
+        merged_extra.setdefault("flow_engine", self)
+        scopes = dict(getattr(self, "_incoming_scopes", None) or {})
+        scopes.update(variable_scopes(self.graph))
+        if getattr(self, "_shared_globals", None) is None:
+            self._shared_globals = {}
+        if getattr(self, "_shared_protected", None) is None:
+            self._shared_protected = {}
+        ctx = FlowContext(
+            variables={**self.graph.get("context_vars", {}), **(initial_context or {})},
+            extra=merged_extra,
+            scopes=scopes,
+            globals_=self._shared_globals,
+            protected_=self._shared_protected,
+        )
+        self._run_ctx = ctx
         trace: List[NodeRecord] = []
         errors = self.validate()
         if errors:
@@ -476,9 +602,12 @@ class FlowEngine:
                     return FlowResult(False, "failed", f"超过最大执行步数 {max_steps}，可能存在死循环", ctx.snapshot(), trace)
                 self._check_pause_stop()
                 success, message = self._execute_one(current, ctx, trace)
+                self._raise_if_stopped_failure(success)
                 nxt = self._pick_next(current, success, ctx)
                 if nxt is None and not self._ends_normally(current, success):
                     node = self._nodes[current]
+                    if node.type == "fail_flow":
+                        return FlowResult(False, "failed", message, ctx.snapshot(), trace)
                     detail = f"：{message}" if message else ""
                     return FlowResult(False, "failed",
                                       f"节点 {node.label or node.id} 失败且没有失败分支{detail}",
@@ -487,6 +616,12 @@ class FlowEngine:
             return FlowResult(True, "completed", "流程执行完成", ctx.snapshot(), trace)
         except FlowStopped:
             return FlowResult(False, "stopped", "流程被外部 stop_event 中断", ctx.snapshot(), trace)
+        except FlowRunFailed as exc:
+            # 子流程和父流程共用同一个标志。只有最外层把它收成失败结果，
+            # 内层继续往上抛，避免父图用 failure 分支把「整个流程失败」接住。
+            if owns_run_failure:
+                return FlowResult(False, "failed", exc.message, ctx.snapshot(), trace)
+            raise
         except Exception as e:  # noqa: BLE001 —— 顶层兜底，避免线程静默崩溃
             logger.error(_LOG, f"流程执行异常: {e}")
             return FlowResult(False, "error", f"流程执行异常: {e}", ctx.snapshot(), trace)
@@ -519,6 +654,7 @@ class FlowEngine:
                 return False
             self._check_pause_stop()
             success, _ = self._execute_one(current, ctx, trace)
+            self._raise_if_stopped_failure(success)
             nxt = self._pick_next(current, success, ctx)
             # 只要下一步是汇合点就停住，不看本节点成败：condition 判否走 false 分支、
             # 或失败后走 failure 分支抵达汇合点，都算这条支路走到了汇合点。
@@ -534,14 +670,30 @@ class FlowEngine:
 
     # ── 内部工具 ─────────────────────────────────────────────────────────────
 
+    def _stop_requested(self) -> bool:
+        return self._system_stop.is_set() or (self.stop_event is not None and self.stop_event.is_set())
+
+    def _raise_if_stopped_failure(self, success: bool):
+        """节点失败时如果停止已被请求，按停止处理，不按失败。
+
+        被停止的动作节点本来就返回失败，子流程、并行支路被停止时上层看到的也是
+        「这个节点失败了」。不在这里拦下，没接失败分支时整张图会报 failed，项目
+        会把一次正常的「流程结束 / 系统重置」记成故障。
+        """
+        if not success and self._stop_requested():
+            raise FlowStopped()
+
     def _check_pause_stop(self):
-        if self.stop_event is not None and self.stop_event.is_set():
+        failure = getattr(self, "_run_failure", None)
+        if failure is not None and failure["event"].is_set():
+            raise FlowRunFailed(failure["message"] or "流程失败")
+        if self._stop_requested():
             raise FlowStopped()
         if self.pause_event is not None:
-            # pause_event 未 set 时会一直阻塞，期间每 0.5s 醒来检查一次 stop_event，
-            # 保证"暂停中"也能响应 PROCESS_ENDED（stop）。
+            # pause_event 未 set 时会一直阻塞，期间每 0.5s 醒来检查一次停止，
+            # 保证"暂停中"也能响应 PROCESS_ENDED 和系统重置。
             while not self.pause_event.wait(timeout=0.5):
-                if self.stop_event is not None and self.stop_event.is_set():
+                if self._stop_requested():
                     raise FlowStopped()
 
     def _emit(self, record: NodeRecord):
@@ -565,6 +717,12 @@ class FlowEngine:
             success, message = self._dispatch(node, ctx, trace)
         except FlowStopped:
             raise
+        except FlowRunFailed as exc:
+            record.status = "failure"
+            record.message = exc.message
+            record.ended_at = datetime.now().isoformat()
+            self._emit(record)
+            raise
         except Exception as e:  # noqa: BLE001
             success, message = False, f"节点执行异常: {e}"
             logger.error(_LOG, f"节点 {node_id}({node.type}) 执行异常: {e}")
@@ -587,6 +745,14 @@ class FlowEngine:
         if handler is None:
             return False, f"未注册节点类型 '{node.type}' 的处理函数"
         ok = handler(node, ctx)
+        if node.type == "send_http":
+            detail = str(ctx.get("last_http_log") or "")
+            if detail:
+                return bool(ok), detail
+        if not ok and str(node.type).startswith("plc_"):
+            err = ctx.get("last_plc_error") or ""
+            if err:
+                return False, str(err)
         return bool(ok), "" if ok else f"节点 {node.id} 处理函数返回失败"
 
     def _pick_next(self, node_id: str, outcome: Any, ctx: FlowContext) -> Optional[str]:
@@ -631,6 +797,28 @@ class FlowEngine:
     def _builtin_noop(self, node: FlowNode, ctx: FlowContext) -> (bool, str):
         return True, ""
 
+    def _fail_message(self, node: FlowNode, ctx: FlowContext) -> str:
+        reason = ctx.render(node.params.get("message"))
+        reason = str(reason).strip() if reason not in (None, "") else ""
+        title = node.label or "流程失败"
+        return f"{title}：{reason}" if reason and reason != title else title
+
+    def _builtin_fail_flow(self, node: FlowNode, ctx: FlowContext) -> (bool, str):
+        scope = str(node.params.get("scope") or "graph").strip().lower()
+        if scope in ("run", "whole"):
+            # 任务错误用参数里的原因本身。不用 stop_event，否则会被改判成 stopped。
+            reason = ctx.render(node.params.get("message"))
+            reason = str(reason).strip() if reason not in (None, "") else ""
+            message = reason or self._fail_message(node, ctx)
+            failure = getattr(self, "_run_failure", None)
+            if failure is None:
+                failure = {"message": "", "event": threading.Event()}
+                self._run_failure = failure
+            failure["message"] = message
+            failure["event"].set()
+            raise FlowRunFailed(message)
+        return False, self._fail_message(node, ctx)
+
     def _builtin_set_variable(self, node: FlowNode, ctx: FlowContext) -> (bool, str):
         var = node.params.get("var")
         if not var:
@@ -646,10 +834,15 @@ class FlowEngine:
         # 都得回 Python 里写个专用节点。
         op = node.params.get("op") or "set"
         if op == "set":
+            value = self._clamp_number(node, value)
             ctx.set(var, value)
             return True, f"{var} = {ctx.get(var)!r}"
 
-        cur, ok_cur = _to_number(ctx.get(var))
+        # 计数器还没写过时按 0 算。旧的「料箱表数 -1」也是这样。
+        current = ctx.get(var)
+        if current is None:
+            current = 0
+        cur, ok_cur = _to_number(current)
         delta, ok_delta = _to_number(value)
         if not ok_cur or not ok_delta:
             return False, (
@@ -658,16 +851,53 @@ class FlowEngine:
         result = cur + delta if op == "add" else cur - delta
         if float(result).is_integer():
             result = int(result)
+        result = self._clamp_number(node, result)
         ctx.set(var, result)
         return True, f"{var} = {result!r}（{op} {delta!r}）"
 
+    def _clamp_number(self, node: FlowNode, value: Any) -> Any:
+        """min / max 只在结果是数字时生效。留空表示不限制，旧图行为不变。"""
+        low = node.params.get("min")
+        high = node.params.get("max")
+        if low in (None, "") and high in (None, ""):
+            return value
+        number, ok = _to_number(value)
+        if not ok:
+            return value
+        if low not in (None, ""):
+            limit, ok_limit = _to_number(low)
+            if ok_limit:
+                number = max(number, limit)
+        if high not in (None, ""):
+            limit, ok_limit = _to_number(high)
+            if ok_limit:
+                number = min(number, limit)
+        if float(number).is_integer():
+            number = int(number)
+        return number
+
     def _builtin_delay(self, node: FlowNode, ctx: FlowContext) -> (bool, str):
+        skip = node.params.get("skip_in_dryrun")
+        if ctx.extra.get("dryrun") and skip not in (None, "", False, 0, "0", "false"):
+            return True, "演练跳过延时"
         seconds = float(node.params.get("seconds", 0))
         end = time.time() + seconds
         while time.time() < end:
             self._check_pause_stop()
             time.sleep(min(0.2, max(0.0, end - time.time())))
         return True, f"等待 {seconds}s 完成"
+
+    def _builtin_get_field(self, node: FlowNode, ctx: FlowContext) -> (bool, str):
+        from core.data_nodes import get_field
+        return get_field(ctx, node.params or {})
+
+    def _builtin_list_get(self, node: FlowNode, ctx: FlowContext) -> (bool, str):
+        from core.data_nodes import list_get
+        return list_get(ctx, node.params or {})
+
+    def _builtin_list_update(self, node: FlowNode, ctx: FlowContext) -> (bool, str):
+        from core.data_nodes import list_update
+        return list_update(ctx, node.params or {})
 
     def _builtin_condition(self, node: FlowNode, ctx: FlowContext) -> (bool, str):
         var = ctx.render(node.params.get("var"))  # 变量名支持模板，理由同 _builtin_set_variable
@@ -801,6 +1031,7 @@ class FlowEngine:
 
         results: Dict[str, bool] = {}
         arrived_at: Dict[str, Optional[str]] = {}
+        run_failed: List[FlowRunFailed] = []
         lock = threading.Lock()
 
         def _run_branch(start_id: str):
@@ -813,6 +1044,10 @@ class FlowEngine:
                 )
             except FlowStopped:
                 ok = False
+            except FlowRunFailed as exc:
+                ok = False
+                with lock:
+                    run_failed.append(exc)
             with lock:
                 results[start_id] = ok
                 trace.extend(local_trace)
@@ -828,6 +1063,8 @@ class FlowEngine:
             t.start()
         for t in threads:
             t.join(timeout=timeout)
+        if run_failed:
+            raise run_failed[0]
 
         hits = [arrived_at[b] for b in branches if results.get(b) and arrived_at.get(b)]
         join_id = hits[0] if hits and len(set(hits)) == 1 else None
@@ -867,8 +1104,34 @@ class FlowEngine:
             stop_event=self.stop_event, on_event=self.on_event,
             flow_loader=self.flow_loader, signal_bus=self.signal_bus,
         )
-        result = sub_engine.run(initial_context=ctx.snapshot(), extra=ctx.extra)
-        ctx.update(result.context)
+        # 整个流程失败要能从子流程传到最外层，并且让兄弟支路在下一块前停下。
+        sub_engine._run_failure = getattr(self, "_run_failure", None)
+        sub_engine._run_failure_from_parent = True
+        # 子流程里的「等待人工复位」要让主流程的命令入口看得到，否则复位命令只被记下来。
+        sub_engine._waiting_signals = self._waiting_signals
+        sub_engine._waiting_lock = self._waiting_lock
+        parent_ctx = getattr(self, "_run_ctx", None) or ctx
+        incoming = parent_ctx.snapshot()
+        inherited: Dict[str, str] = {}
+        for name, scope in parent_ctx.scopes.items():
+            if scope == SCOPE_PRIVATE:
+                incoming.pop(name, None)
+            elif scope in (SCOPE_PROTECTED, SCOPE_PUBLIC):
+                inherited[name] = scope
+        sub_engine._incoming_scopes = inherited
+        sub_engine._shared_globals = parent_ctx.globals
+        sub_engine._shared_protected = parent_ctx.protected
+        result = sub_engine.run(initial_context=incoming, extra=ctx.extra)
+        returned = dict(result.context or {})
+        for name, scope in variable_scopes(sub_graph).items():
+            if scope == SCOPE_PRIVATE:
+                returned.pop(name, None)
+        for name, scope in parent_ctx.scopes.items():
+            if scope == SCOPE_PRIVATE:
+                returned.pop(name, None)
+        for name in list(parent_ctx.globals.keys()) + list(parent_ctx.protected.keys()):
+            returned.pop(name, None)
+        parent_ctx.update(returned)
         trace.extend(result.trace)
         return result.success, result.message
 
@@ -915,18 +1178,28 @@ BUILTIN_NODE_TYPE_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "label": "设置变量",
         "category": "控制流",
         "fields": [
-            {"name": "var", "type": "text", "label": "变量名", "required": True},
+            {"name": "var", "type": "text", "label": "变量名", "required": True,
+             "hint": "可输入新名字，或选择本图已有变量。新名字会出现在流程变量里，可见性默认是 protected。"},
             {"name": "op", "type": "select", "label": "运算方式",
              "options": ["set", "add", "sub"], "default": "set",
              "hint": "set=直接赋值；add/sub=在原值上加减，用来在图上做重试计数这类循环"},
             {"name": "value", "type": "text", "label": "值（支持 {{var}} 模板）"},
+            {"name": "min", "type": "number", "label": "下限（可空）",
+             "hint": "结果是数字时，小于下限就改成下限。留空不限制。"},
+            {"name": "max", "type": "number", "label": "上限（可空）",
+             "hint": "结果是数字时，大于上限就改成上限。留空不限制。"},
         ],
         "outputs": ["default"],
     },
     "delay": {
         "label": "延时等待",
         "category": "控制流",
-        "fields": [{"name": "seconds", "type": "number", "label": "秒数", "default": 1}],
+        "fields": [
+            {"name": "seconds", "type": "number", "label": "秒数", "default": 1},
+            {"name": "skip_in_dryrun", "type": "checkbox", "label": "演练时跳过",
+             "default": False,
+             "hint": "勾上后演练不等待。真机运行仍按秒数等待。"},
+        ],
         "outputs": ["default"],
     },
     "parallel": {
@@ -975,5 +1248,87 @@ BUILTIN_NODE_TYPE_SCHEMAS: Dict[str, Dict[str, Any]] = {
                      "不汇合就不要把支路连到这里。"},
         ],
         "outputs": ["default"],
+    },
+    "fail_flow": {
+        "label": "流程失败",
+        "category": "控制流",
+        "fields": [
+            {"name": "message", "type": "text", "label": "失败原因", "required": True,
+             "hint": "支持 {{变量}}。执行到这里本张图就以失败结束，原因写进流程结果；"
+                     "在子流程里时，上层的「调用子流程」节点随之失败，接了 failure 分支就能接住。"
+                     "这是终点，要先收尾（如上报状态）就把收尾节点放在它前面。"},
+            {"name": "scope", "type": "select", "label": "范围",
+             "options": ["graph", "run"], "default": "graph",
+             "hint": "graph=只结束本张图，父图可以接失败分支。"
+                     "run=结束整个流程并停下其它并行支路，父图的失败分支接不住。"
+                     "正在执行的那一块会做完，不会中途打断机器人动作。"},
+        ],
+        "outputs": [],
+    },
+    "get_field": {
+        "label": "取字段",
+        "category": "数据",
+        "fields": [
+            {"name": "source", "type": "text", "label": "来源对象",
+             "hint": "变量名。留空时下面的字段名直接当流程变量名。"},
+            {"name": "paths", "type": "text", "label": "字段路径",
+             "hint": "逗号分隔。按顺序取第一个存在且不是空的，用来兼容 has_box 和 hasBox。支持点号。"},
+            {"name": "cast", "type": "select", "label": "转换成",
+             "options": ["raw", "bool", "int", "float", "str"], "default": "raw"},
+            {"name": "default", "type": "text", "label": "默认值",
+             "hint": "都取不到时用它。支持 {{变量}}。"},
+            {"name": "var", "type": "text", "label": "写入变量", "required": True},
+        ],
+        "outputs": ["default"],
+    },
+    "list_get": {
+        "label": "取列表项",
+        "category": "数据",
+        "fields": [
+            {"name": "list", "type": "text", "label": "列表", "required": True,
+             "hint": "变量名，或 JSON 数组，例如 [\"P3_1\", \"P3_2\"]。"},
+            {"name": "filter_field", "type": "text", "label": "筛选字段"},
+            {"name": "filter_value", "type": "text", "label": "筛选值",
+             "hint": "数字和数字字符串视为相等。"},
+            {"name": "exclude_field", "type": "text", "label": "排除字段"},
+            {"name": "exclude_value", "type": "text", "label": "排除值"},
+            {"name": "match_var", "type": "text", "label": "按变量匹配",
+             "hint": "用 {{item}} 代表当前项，例如 {{item}}_state。"},
+            {"name": "match_value", "type": "text", "label": "匹配值"},
+            {"name": "index", "type": "text", "label": "序号",
+             "hint": "数字，或存序号的变量名。默认 0。"},
+            {"name": "increment", "type": "checkbox", "label": "取完序号加 1", "default": False},
+            {"name": "into", "type": "text", "label": "整项写入变量"},
+            {"name": "expand", "type": "checkbox", "label": "展开对象字段", "default": False,
+             "hint": "取到的是对象时，每个字段写成同名流程变量。"},
+            {"name": "found_var", "type": "text", "label": "找到与否写入", "default": "has_item"},
+            {"name": "total_var", "type": "text", "label": "总数写入"},
+            {"name": "assign", "type": "json", "label": "额外赋值",
+             "hint": "JSON 数组，例如 [{\"from\": \"bottle_id\", \"to\": \"bound_bottle_id\"}]。找不到时这些目标写成空。"},
+            {"name": "missing", "type": "select", "label": "找不到时",
+             "options": ["success", "failure"], "default": "success"},
+        ],
+        "outputs": ["success", "failure"],
+    },
+    "list_update": {
+        "label": "修改列表",
+        "category": "数据",
+        "fields": [
+            {"name": "list", "type": "text", "label": "列表变量", "required": True},
+            {"name": "action", "type": "select", "label": "动作",
+             "options": ["append", "append_unique", "update", "delete", "clear"],
+             "default": "append",
+             "hint": "append=追加；append_unique=已有相同值就不再追加；"
+                     "update=改第一项匹配的字段；delete=删第一项匹配的；clear=清空。"},
+            {"name": "value", "type": "text", "label": "追加的值",
+             "hint": "支持 {{变量}}。整段正好是一个变量时保留原来的类型。"},
+            {"name": "match_field", "type": "text", "label": "匹配字段"},
+            {"name": "match_value", "type": "text", "label": "匹配值"},
+            {"name": "set_field", "type": "text", "label": "改成的字段"},
+            {"name": "set_value", "type": "text", "label": "改成的值"},
+            {"name": "missing", "type": "select", "label": "没有匹配项时",
+             "options": ["failure", "success"], "default": "failure"},
+        ],
+        "outputs": ["success", "failure"],
     },
 }

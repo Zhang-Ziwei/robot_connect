@@ -35,6 +35,7 @@ from programs.KAIAO.KAIAO import (
 from programs.KAIAO.constants import (
     KAIAOArea, KAIAONavTolerance, KAIAOService, KAIAOTask, KAIAOTimeout,
     KAIAO_TASK_ACTION_SPEC, get_component_weight_kg, get_nav_pose,
+    get_vla_component_types,
 )
 from hardware.navigation_utils import is_robot_at_pose
 from hardware.task_utils import send_task_action
@@ -418,6 +419,7 @@ def build_handler_registry(kaiao: KAIAOHandler) -> Dict[str, Callable[[FlowNode,
         ctx.set(index_var, 0)
         ctx.set(total_var, len(queue))
         ctx.set("has_piece", False)
+        ctx.set("vla_component_types", get_vla_component_types())
         logger.info(
             _LOG,
             f"绑定分拣任务: {len(jobs)} 个箱子 → {len(queue)} 件 "
@@ -522,7 +524,7 @@ NODE_TYPE_SCHEMAS: Dict[str, Dict] = {
         "fields": [
             {"name": "area", "type": "select", "label": "目标点位", "required": True,
              "options_source": "poses",
-             "extra_options": ["{{pick_nav}}", "{{put_nav}}", "component_car", "home"],
+             "extra_options": ["{{pick_nav}}", "{{put_nav}}", "component_car", "component_car_vla", "home"],
              "hint": "可直接选点位名，也可选 {{pick_nav}}/{{put_nav}} 用命令参数算出的点位"},
             {"name": "robot_id", "type": "select", "label": "机器人",
              "options_source": "robots",
@@ -615,7 +617,8 @@ NODE_TYPE_SCHEMAS: Dict[str, Dict] = {
 }
 # 本项目专有节点：kaiao_navigate（走廊中间点 + 离架校正）、
 # kaiao_bind_locations（搬箱取放位置）、kaiao_bind_component_jobs /
-# kaiao_next_component（分拣任务摊成逐件队列再循环）。
+# kaiao_next_component（分拣任务摊成逐件队列再循环）。处理函数留着，现场旧图还能跑。
+HIDDEN_NODE_TYPES = ["kaiao_next_component"]
 #
 # send_operation 和 update_step 是跨项目通用节点，定义在 core/common_nodes.py，
 # 本文件只提供它们的 KAIAO 实现（用 KAIAO 的 ActionSpec、并维护货架重量/持箱状态）。

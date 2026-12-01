@@ -28,12 +28,33 @@
     if (chkFollow.checked) out.scrollTop = out.scrollHeight;
   }
 
+  var buffer = "";
+
+  function foldCarriageReturns(previous, chunk) {
+    var text = previous + chunk;
+    var outText = "";
+    var line = "";
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (ch === "\n") {
+        outText += line + "\n";
+        line = "";
+      } else if (ch === "\r") {
+        line = "";
+      } else {
+        line += ch;
+      }
+    }
+    return outText + line;
+  }
+
   function appendText(text) {
     if (!text) return;
-    out.appendChild(document.createTextNode(text));
-    if (out.textContent.length > MAX_CHARS) {
-      out.textContent = out.textContent.slice(-Math.floor(MAX_CHARS * 0.7));
+    buffer = foldCarriageReturns(buffer, text);
+    if (buffer.length > MAX_CHARS) {
+      buffer = buffer.slice(-Math.floor(MAX_CHARS * 0.7));
     }
+    out.textContent = buffer;
     stickToBottom();
   }
 
@@ -49,6 +70,7 @@
       }
       if (!res.exists) {
         if (first) {
+          buffer = "";
           out.textContent = "";
           var hint = document.createElement("span");
           hint.className = "empty-hint";
@@ -62,7 +84,10 @@
       }
       if (typeof res.offset === "number") offset = res.offset;
       if (res.text) {
-        if (first && out.querySelector(".empty-hint")) out.textContent = "";
+        if (first && out.querySelector(".empty-hint")) {
+          buffer = "";
+          out.textContent = "";
+        }
         appendText(res.text);
       }
       first = false;
@@ -100,6 +125,7 @@
     if (!paused) poll();
   });
   document.getElementById("btn-clear").addEventListener("click", function () {
+    buffer = "";
     out.textContent = "";
   });
 

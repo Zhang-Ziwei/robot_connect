@@ -23,6 +23,17 @@ DRYRUN_CONTEXT = {"robot_id": "robot_a"}
 
 def build_dryrun_engine_inputs(signal_bus, stop_event: threading.Event, signals=None):
     robots = connect_dryrun_robots()
+    # 右侧机台和左侧共用一台 mock。不放进 MOCK_ROBOTS，避免再占一个端口。
+    if "robot_a" in robots and "robot_b" not in robots:
+        from hardware.robot_controller import RobotController
+        host, port = MOCK_ROBOTS["robot_a"]
+        robot_b = RobotController(
+            host=host, port=port, robot_type="robot_b",
+            max_retry_attempts=1, retry_interval=1,
+        )
+        if robots["robot_a"].is_connected():
+            robot_b.connect()
+        robots["robot_b"] = robot_b
     task_state_machine = ParallelTaskStateMachine(list(robots) or ["robot_a"])
     # 不构造 PLC 客户端。运行引擎的 extra.dryrun=True 使 HTTP/PLC 节点只模拟结果。
     handlers = build_handler_registry(

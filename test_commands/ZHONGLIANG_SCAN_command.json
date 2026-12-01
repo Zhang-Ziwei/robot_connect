@@ -1,0 +1,9 @@
+{
+  "cmd_type": "ZL_SCAN_RESULT",
+  "cmd_id": "zhongliang_scan_001",
+  "params": {
+    "scan_ok": true,
+    "slot": "slot_1",
+    "place_pose": "D"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "cmd_type": "ZL_MATERIAL",
+  "cmd_id": "zhongliang_material_001",
+  "params": {
+    "a_has_material": true,
+    "bottle_id": "B001",
+    "volume_ml": 100,
+    "has_color_block": false,
+    "a_pose": "A",
+    "mesh": "mesh_1",
+    "slot": "slot_1",
+    "place_pose": "D"
+  }
+}

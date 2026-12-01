@@ -2,10 +2,16 @@
   "id": "zhanting_main",
   "name": "展厅：开盖、双杯分液检测、关盖归位",
   "version": 1,
-  "enabled": true,
-  "start": "start",
+  "enabled": false,
+  "start": "wait_for_command_5",
   "context_vars": {
     "robot_id": "robot_a"
+  },
+  "layout": {
+    "direction": "TB"
+  },
+  "var_scope": {
+    "robot_id": "protected"
   },
   "nodes": [
     {
@@ -16,8 +22,8 @@
         "event_name": "PROCESS_BEGINS",
         "dryrun_params": {}
       },
-      "x": 440,
-      "y": 30
+      "x": 439,
+      "y": 32
     },
     {
       "id": "manual_load",
@@ -95,8 +101,8 @@
         "reset_after": true,
         "pulse_seconds": 0.2
       },
-      "x": 440,
-      "y": 580
+      "x": 452,
+      "y": 578
     },
     {
       "id": "pure_1",
@@ -112,8 +118,8 @@
         },
         "timeout": 1200
       },
-      "x": 440,
-      "y": 690
+      "x": 434,
+      "y": 783
     },
     {
       "id": "parallel_dispense",
@@ -125,8 +131,8 @@
           "detect_dispense"
         ]
       },
-      "x": 440,
-      "y": 800
+      "x": 436,
+      "y": 891
     },
     {
       "id": "pure_2",
@@ -142,8 +148,8 @@
         },
         "timeout": 1200
       },
-      "x": 170,
-      "y": 910
+      "x": 173,
+      "y": 987
     },
     {
       "id": "detect_dispense",
@@ -157,8 +163,8 @@
         "reset_after": true,
         "done_value": 2
       },
-      "x": 710,
-      "y": 910
+      "x": 715,
+      "y": 992
     },
     {
       "id": "dispense_join",
@@ -167,8 +173,8 @@
       "params": {
         "join": "all"
       },
-      "x": 440,
-      "y": 1020
+      "x": 443,
+      "y": 1078
     },
     {
       "id": "parallel_finish",
@@ -180,8 +186,8 @@
           "detect_start"
         ]
       },
-      "x": 440,
-      "y": 1130
+      "x": 448,
+      "y": 1204
     },
     {
       "id": "arm_close_load",
@@ -199,8 +205,8 @@
         "success_value": "{{arm_success_value}}",
         "result_var": "arm_close_load_response"
       },
-      "x": 170,
-      "y": 1240
+      "x": 174,
+      "y": 1310
     },
     {
       "id": "close",
@@ -214,8 +220,8 @@
         "reset_after": true,
         "done_value": 3
       },
-      "x": 170,
-      "y": 1350
+      "x": 172,
+      "y": 1419
     },
     {
       "id": "arm_return",
@@ -233,8 +239,8 @@
         "success_value": "{{arm_success_value}}",
         "result_var": "arm_return_response"
       },
-      "x": 170,
-      "y": 1460
+      "x": 174,
+      "y": 1541
     },
     {
       "id": "close_finish",
@@ -248,8 +254,8 @@
         "reset_after": true,
         "pulse_seconds": 0.2
       },
-      "x": 170,
-      "y": 1570
+      "x": 173,
+      "y": 1659
     },
     {
       "id": "detect_start",
@@ -263,21 +269,8 @@
         "reset_after": true,
         "done_value": 4
       },
-      "x": 710,
-      "y": 1240
-    },
-    {
-      "id": "read_qr",
-      "type": "plc_read",
-      "label": "PLC：一次读取样品二维码 10 个字",
-      "params": {
-        "point": "qr_1",
-        "count": 10,
-        "variable": "qr_codes",
-        "dryrun_value": 0
-      },
-      "x": 710,
-      "y": 1350
+      "x": 715,
+      "y": 1312
     },
     {
       "id": "pour_1",
@@ -293,20 +286,20 @@
         },
         "timeout": 1200
       },
-      "x": 710,
-      "y": 1460
+      "x": 718,
+      "y": 1449
     },
     {
       "id": "detect_pick",
       "type": "plc_handshake",
-      "label": "PLC：检测取料移位并等运行完成 6",
+      "label": "PLC：检测取料移位并等移位完成 5",
       "params": {
         "command": "detect_pick",
         "state": "detect_state",
         "ready_value": 4,
         "timeout": 120,
         "reset_after": true,
-        "done_value": 6
+        "done_value": 5
       },
       "x": 710,
       "y": 1570
@@ -325,8 +318,8 @@
         },
         "timeout": 1200
       },
-      "x": 710,
-      "y": 1680
+      "x": 700,
+      "y": 1700
     },
     {
       "id": "detect_finish",
@@ -335,13 +328,13 @@
       "params": {
         "command": "detect_finish",
         "state": "detect_state",
-        "ready_value": 6,
+        "ready_value": 5,
         "timeout": 120,
         "reset_after": true,
         "done_value": 1
       },
-      "x": 710,
-      "y": 1790
+      "x": 720,
+      "y": 1800
     },
     {
       "id": "finish_join",
@@ -377,8 +370,8 @@
         "reset_after": true,
         "done_value": 2
       },
-      "x": 914,
-      "y": 265
+      "x": 681,
+      "y": 337
     },
     {
       "id": "wait_for_command_4",
@@ -388,8 +381,8 @@
         "event_name": "PROCESS_BEGINS",
         "dryrun_params": {}
       },
-      "x": 881,
-      "y": 169
+      "x": 682,
+      "y": 219
     },
     {
       "id": "plc_handshake_6",
@@ -403,23 +396,23 @@
         "reset_after": true,
         "done_value": 4
       },
-      "x": 926,
-      "y": 406
+      "x": 700,
+      "y": 480
     },
     {
       "id": "plc_handshake_7",
       "type": "plc_handshake",
-      "label": "PLC：检测取料移位并等运行完成 6",
+      "label": "PLC：检测取料移位并等移位完成 5",
       "params": {
         "command": "detect_pick",
         "state": "detect_state",
         "ready_value": 4,
         "timeout": 120,
         "reset_after": true,
-        "done_value": 6
+        "done_value": 5
       },
-      "x": 950,
-      "y": 560
+      "x": 717,
+      "y": 632
     },
     {
       "id": "plc_handshake_8",
@@ -428,13 +421,523 @@
       "params": {
         "command": "detect_finish",
         "state": "detect_state",
-        "ready_value": 6,
+        "ready_value": 5,
         "timeout": 120,
         "reset_after": true,
         "done_value": 1
       },
-      "x": 964,
-      "y": 690
+      "x": 731,
+      "y": 762
+    },
+    {
+      "id": "wait_for_command_1",
+      "type": "wait_for_command",
+      "label": "流程开始",
+      "params": {
+        "event_name": "PROCESS_BEGINS",
+        "dryrun_params": {}
+      },
+      "x": 884,
+      "y": 186
+    },
+    {
+      "id": "plc_handshake_2",
+      "type": "plc_handshake",
+      "label": "PLC：开盖启动并等完成",
+      "params": {
+        "command": "open_start",
+        "state": "open_state",
+        "ready_value": 1,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 3
+      },
+      "x": 918,
+      "y": 313
+    },
+    {
+      "id": "plc_handshake_4",
+      "type": "plc_handshake",
+      "label": "PLC：开盖取料完成",
+      "params": {
+        "command": "open_finish",
+        "state": "open_state",
+        "ready_value": 3,
+        "timeout": 120,
+        "reset_after": true,
+        "pulse_seconds": 0.2
+      },
+      "x": 930,
+      "y": 584
+    },
+    {
+      "id": "plc_read_5",
+      "type": "plc_read",
+      "label": "PLC：一次读取样品二维码 10 个字",
+      "params": {
+        "point": "qr_1",
+        "count": 10,
+        "variable": "qr_codes",
+        "dryrun_value": 0
+      },
+      "x": 917,
+      "y": 419
+    },
+    {
+      "id": "plc_read_7",
+      "type": "plc_read",
+      "label": "PLC：一次读取样品二维码 10 个字",
+      "params": {
+        "point": "qr_1",
+        "count": 10,
+        "variable": "qr_codes",
+        "dryrun_value": 0
+      },
+      "x": 437,
+      "y": 665
+    },
+    {
+      "id": "plc_handshake_9",
+      "type": "plc_handshake",
+      "label": "PLC：关盖启动并等完成",
+      "params": {
+        "command": "close_start",
+        "state": "close_state",
+        "ready_value": 1,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 3
+      },
+      "x": 1141,
+      "y": 630
+    },
+    {
+      "id": "plc_handshake_10",
+      "type": "plc_handshake",
+      "label": "PLC：关盖取料完成",
+      "params": {
+        "command": "close_finish",
+        "state": "close_state",
+        "ready_value": 3,
+        "timeout": 120,
+        "reset_after": true,
+        "pulse_seconds": 0.2
+      },
+      "x": 1171,
+      "y": 737
+    },
+    {
+      "id": "wait_for_command_11",
+      "type": "wait_for_command",
+      "label": "流程开始",
+      "params": {
+        "event_name": "PROCESS_BEGINS",
+        "dryrun_params": {}
+      },
+      "x": 1141,
+      "y": 463
+    },
+    {
+      "id": "wait_for_command_2",
+      "type": "wait_for_command",
+      "label": "流程开始",
+      "params": {
+        "event_name": "PROCESS_BEGINS",
+        "dryrun_params": {}
+      },
+      "x": 784,
+      "y": 4
+    },
+    {
+      "id": "send_http_4",
+      "type": "send_http",
+      "label": "机械臂：抓取料瓶到开盖器",
+      "params": {
+        "url": "{{arm_url}}",
+        "method": "POST",
+        "body": {
+          "task": "{{arm_tasks.load_to_opener}}",
+          "extra_params": {}
+        },
+        "timeout": 120,
+        "success_field": "{{arm_success_field}}",
+        "success_value": "{{arm_success_value}}",
+        "result_var": "arm_load_response"
+      },
+      "x": 766,
+      "y": 108
+    },
+    {
+      "id": "wait_for_command_3",
+      "type": "wait_for_command",
+      "label": "流程开始",
+      "params": {
+        "event_name": "PROCESS_BEGINS",
+        "dryrun_params": {}
+      },
+      "x": 1189,
+      "y": 180
+    },
+    {
+      "id": "send_operation_4",
+      "type": "send_operation",
+      "label": "操作：第一杯分液并放到旋转机构",
+      "params": {
+        "robot_id": "robot_a",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pure_water",
+        "extra_params": {
+          "cube": 1
+        },
+        "timeout": 1200
+      },
+      "x": 1188,
+      "y": 294
+    },
+    {
+      "id": "wait_for_command_5",
+      "type": "wait_for_command",
+      "label": "流程开始",
+      "params": {
+        "event_name": "PROCESS_BEGINS",
+        "dryrun_params": {}
+      },
+      "x": 1760,
+      "y": 20
+    },
+    {
+      "id": "wait_for_command_6",
+      "type": "wait_for_command",
+      "label": "人工：上料完成确认",
+      "params": {
+        "event_name": "ZHANTING_LOADED",
+        "dryrun_params": {}
+      },
+      "x": 1772,
+      "y": 134
+    },
+    {
+      "id": "send_http_7",
+      "type": "send_http",
+      "label": "机械臂：抓取料瓶到开盖器",
+      "params": {
+        "url": "{{arm_url}}",
+        "method": "POST",
+        "body": {
+          "task": "{{arm_tasks.load_to_opener}}",
+          "extra_params": {}
+        },
+        "timeout": 120,
+        "success_field": "{{arm_success_field}}",
+        "success_value": "{{arm_success_value}}",
+        "result_var": "arm_load_response"
+      },
+      "x": 1772,
+      "y": 244
+    },
+    {
+      "id": "plc_handshake_11",
+      "type": "plc_handshake",
+      "label": "PLC：开盖启动并等完成",
+      "params": {
+        "command": "open_start",
+        "state": "open_state",
+        "ready_value": 1,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 3
+      },
+      "x": 1772,
+      "y": 354
+    },
+    {
+      "id": "send_http_12",
+      "type": "send_http",
+      "label": "机械臂：从开盖器取瓶放机器人前方",
+      "params": {
+        "url": "{{arm_url}}",
+        "method": "POST",
+        "body": {
+          "task": "{{arm_tasks.opener_to_robot}}",
+          "extra_params": {}
+        },
+        "timeout": 120,
+        "success_field": "{{arm_success_field}}",
+        "success_value": "{{arm_success_value}}",
+        "result_var": "arm_unload_response"
+      },
+      "x": 1772,
+      "y": 464
+    },
+    {
+      "id": "plc_handshake_13",
+      "type": "plc_handshake",
+      "label": "PLC：开盖取料完成",
+      "params": {
+        "command": "open_finish",
+        "state": "open_state",
+        "ready_value": 3,
+        "timeout": 120,
+        "reset_after": true,
+        "pulse_seconds": 0.2
+      },
+      "x": 1784,
+      "y": 572
+    },
+    {
+      "id": "send_operation_14",
+      "type": "send_operation",
+      "label": "操作：第一杯分液并放到旋转机构",
+      "params": {
+        "robot_id": "robot_b",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pure_water",
+        "extra_params": {
+          "cube": 1
+        },
+        "timeout": 1200
+      },
+      "x": 1766,
+      "y": 777
+    },
+    {
+      "id": "parallel_15",
+      "type": "parallel",
+      "label": "并行：第二杯分液／检测放料移位",
+      "params": {
+        "branches": [
+          "send_operation_16",
+          "plc_handshake_17"
+        ]
+      },
+      "x": 1768,
+      "y": 885
+    },
+    {
+      "id": "send_operation_16",
+      "type": "send_operation",
+      "label": "操作：第二杯分液、放杯",
+      "params": {
+        "robot_id": "robot_b",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pure_water",
+        "extra_params": {
+          "cube": 2
+        },
+        "timeout": 1200
+      },
+      "x": 1505,
+      "y": 981
+    },
+    {
+      "id": "plc_handshake_17",
+      "type": "plc_handshake",
+      "label": "PLC：检测放料移位并等状态 2",
+      "params": {
+        "command": "detect_dispense",
+        "state": "detect_state",
+        "ready_value": 1,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 2
+      },
+      "x": 2047,
+      "y": 986
+    },
+    {
+      "id": "noop_18",
+      "type": "noop",
+      "label": "第二杯分液和放料移位均完成",
+      "params": {
+        "join": "all"
+      },
+      "x": 1775,
+      "y": 1072
+    },
+    {
+      "id": "send_http_20",
+      "type": "send_http",
+      "label": "机械臂：从桌面抓试剂瓶到关盖器",
+      "params": {
+        "url": "{{arm_url}}",
+        "method": "POST",
+        "body": {
+          "task": "{{arm_tasks.bottle_to_closer}}",
+          "extra_params": {}
+        },
+        "timeout": 120,
+        "success_field": "{{arm_success_field}}",
+        "success_value": "{{arm_success_value}}",
+        "result_var": "arm_close_load_response"
+      },
+      "x": 1640,
+      "y": 1705
+    },
+    {
+      "id": "plc_handshake_21",
+      "type": "plc_handshake",
+      "label": "PLC：关盖启动并等完成",
+      "params": {
+        "command": "close_start",
+        "state": "close_state",
+        "ready_value": 1,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 3
+      },
+      "x": 1496,
+      "y": 1837
+    },
+    {
+      "id": "send_http_22",
+      "type": "send_http",
+      "label": "机械臂：取瓶放回上料位",
+      "params": {
+        "url": "{{arm_url}}",
+        "method": "POST",
+        "body": {
+          "task": "{{arm_tasks.closer_to_loading}}",
+          "extra_params": {}
+        },
+        "timeout": 120,
+        "success_field": "{{arm_success_field}}",
+        "success_value": "{{arm_success_value}}",
+        "result_var": "arm_return_response"
+      },
+      "x": 1498,
+      "y": 1959
+    },
+    {
+      "id": "plc_handshake_23",
+      "type": "plc_handshake",
+      "label": "PLC：关盖取料完成",
+      "params": {
+        "command": "close_finish",
+        "state": "close_state",
+        "ready_value": 3,
+        "timeout": 120,
+        "reset_after": true,
+        "pulse_seconds": 0.2
+      },
+      "x": 1497,
+      "y": 2077
+    },
+    {
+      "id": "plc_handshake_24",
+      "type": "plc_handshake",
+      "label": "PLC：检测启动并等检测完成 4",
+      "params": {
+        "command": "detect_start",
+        "state": "detect_state",
+        "ready_value": 2,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 4
+      },
+      "x": 2047,
+      "y": 1306
+    },
+    {
+      "id": "send_operation_25",
+      "type": "send_operation",
+      "label": "操作：取第一杯并倒废液",
+      "params": {
+        "robot_id": "robot_b",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pour_water",
+        "extra_params": {
+          "cube": 1
+        },
+        "timeout": 1200
+      },
+      "x": 2040,
+      "y": 1440
+    },
+    {
+      "id": "plc_handshake_26",
+      "type": "plc_handshake",
+      "label": "PLC：检测取料移位并等移位完成 5",
+      "params": {
+        "command": "detect_pick",
+        "state": "detect_state",
+        "ready_value": 4,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 5
+      },
+      "x": 2042,
+      "y": 1564
+    },
+    {
+      "id": "send_operation_27",
+      "type": "send_operation",
+      "label": "操作：取第二杯并倒废液，并放下试剂瓶",
+      "params": {
+        "robot_id": "robot_b",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pour_water",
+        "extra_params": {
+          "cube": 2
+        },
+        "timeout": 1200
+      },
+      "x": 2042,
+      "y": 1674
+    },
+    {
+      "id": "plc_handshake_28",
+      "type": "plc_handshake",
+      "label": "PLC：检测取料完成并等就绪",
+      "params": {
+        "command": "detect_finish",
+        "state": "detect_state",
+        "ready_value": 5,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 1
+      },
+      "x": 2042,
+      "y": 1784
+    },
+    {
+      "id": "noop_29",
+      "type": "noop",
+      "label": "关盖归位和检测倒液均完成",
+      "params": {
+        "join": "all"
+      },
+      "x": 2003,
+      "y": 2018
+    },
+    {
+      "id": "update_step_30",
+      "type": "update_step",
+      "label": "流程结束",
+      "params": {
+        "step": "完成",
+        "robot_id": "robot_a",
+        "message": "展厅本轮流程完成"
+      },
+      "x": 1869,
+      "y": 2157
+    },
+    {
+      "id": "plc_read_31",
+      "type": "plc_read",
+      "label": "PLC：一次读取样品二维码 10 个字",
+      "params": {
+        "point": "qr_1",
+        "count": 10,
+        "variable": "qr_codes",
+        "dryrun_value": 0
+      },
+      "x": 1769,
+      "y": 659
     }
   ],
   "edges": [
@@ -466,12 +969,6 @@
       "id": "e4",
       "source": "arm_unload",
       "target": "open_finish",
-      "when": "success"
-    },
-    {
-      "id": "e5",
-      "source": "open_finish",
-      "target": "pure_1",
       "when": "success"
     },
     {
@@ -520,18 +1017,6 @@
       "id": "e13",
       "source": "close_finish",
       "target": "finish_join",
-      "when": "success"
-    },
-    {
-      "id": "e14",
-      "source": "detect_start",
-      "target": "read_qr",
-      "when": "success"
-    },
-    {
-      "id": "e15",
-      "source": "read_qr",
-      "target": "pour_1",
       "when": "success"
     },
     {
@@ -610,6 +1095,210 @@
       "id": "e_1791628602315",
       "source": "plc_handshake_7",
       "target": "plc_handshake_8",
+      "when": "success"
+    },
+    {
+      "id": "e_1792138663528",
+      "source": "plc_handshake_2",
+      "target": "plc_read_5",
+      "when": "success"
+    },
+    {
+      "id": "e_1792138665945",
+      "source": "plc_read_5",
+      "target": "plc_handshake_4",
+      "when": "success"
+    },
+    {
+      "id": "e_1792139010791",
+      "source": "open_finish",
+      "target": "plc_read_7",
+      "when": "success"
+    },
+    {
+      "id": "e_1792139013108",
+      "source": "plc_read_7",
+      "target": "pure_1",
+      "when": "success"
+    },
+    {
+      "id": "e_1792139028581",
+      "source": "detect_start",
+      "target": "pour_1",
+      "when": "success"
+    },
+    {
+      "id": "e_1792139110262",
+      "source": "wait_for_command_11",
+      "target": "plc_handshake_9",
+      "when": "success"
+    },
+    {
+      "id": "e_1792139112687",
+      "source": "plc_handshake_9",
+      "target": "plc_handshake_10",
+      "when": "success"
+    },
+    {
+      "id": "e_1792573164376",
+      "source": "wait_for_command_2",
+      "target": "send_http_4",
+      "when": "success"
+    },
+    {
+      "id": "e_1792736224115",
+      "source": "wait_for_command_3",
+      "target": "send_operation_4",
+      "when": "success"
+    },
+    {
+      "id": "e_32",
+      "source": "wait_for_command_5",
+      "target": "wait_for_command_6",
+      "when": "success"
+    },
+    {
+      "id": "e_33",
+      "source": "wait_for_command_6",
+      "target": "send_http_7",
+      "when": "success"
+    },
+    {
+      "id": "e_34",
+      "source": "send_http_7",
+      "target": "plc_handshake_11",
+      "when": "success"
+    },
+    {
+      "id": "e_35",
+      "source": "plc_handshake_11",
+      "target": "send_http_12",
+      "when": "success"
+    },
+    {
+      "id": "e_36",
+      "source": "send_http_12",
+      "target": "plc_handshake_13",
+      "when": "success"
+    },
+    {
+      "id": "e_37",
+      "source": "send_operation_14",
+      "target": "parallel_15",
+      "when": "success"
+    },
+    {
+      "id": "e_38",
+      "source": "send_operation_16",
+      "target": "noop_18",
+      "when": "success"
+    },
+    {
+      "id": "e_39",
+      "source": "plc_handshake_17",
+      "target": "noop_18",
+      "when": "success"
+    },
+    {
+      "id": "e_41",
+      "source": "send_http_20",
+      "target": "plc_handshake_21",
+      "when": "success"
+    },
+    {
+      "id": "e_42",
+      "source": "plc_handshake_21",
+      "target": "send_http_22",
+      "when": "success"
+    },
+    {
+      "id": "e_43",
+      "source": "send_http_22",
+      "target": "plc_handshake_23",
+      "when": "success"
+    },
+    {
+      "id": "e_44",
+      "source": "plc_handshake_23",
+      "target": "noop_29",
+      "when": "success"
+    },
+    {
+      "id": "e_45",
+      "source": "send_operation_25",
+      "target": "plc_handshake_26",
+      "when": "success"
+    },
+    {
+      "id": "e_46",
+      "source": "plc_handshake_26",
+      "target": "send_operation_27",
+      "when": "success"
+    },
+    {
+      "id": "e_47",
+      "source": "send_operation_27",
+      "target": "plc_handshake_28",
+      "when": "success"
+    },
+    {
+      "id": "e_49",
+      "source": "noop_29",
+      "target": "update_step_30",
+      "when": "default"
+    },
+    {
+      "id": "e_50",
+      "source": "parallel_15",
+      "target": "send_operation_16",
+      "when": "branch"
+    },
+    {
+      "id": "e_51",
+      "source": "parallel_15",
+      "target": "plc_handshake_17",
+      "when": "branch"
+    },
+    {
+      "id": "e_54",
+      "source": "plc_handshake_13",
+      "target": "plc_read_31",
+      "when": "success"
+    },
+    {
+      "id": "e_55",
+      "source": "plc_read_31",
+      "target": "send_operation_14",
+      "when": "success"
+    },
+    {
+      "id": "e_56",
+      "source": "plc_handshake_24",
+      "target": "send_operation_25",
+      "when": "success"
+    },
+    {
+      "id": "e_1792736586422",
+      "source": "noop_18",
+      "target": "plc_handshake_24",
+      "when": "default"
+    },
+    {
+      "id": "e_1792736601401",
+      "source": "plc_handshake_28",
+      "target": "send_http_20",
+      "when": "success"
+    },
+    {
+      "id": "e_1794805396096",
+      "source": "plc_handshake_4",
+      "target": "plc_handshake_9",
+      "when": "success"
+    },
+    {
+      "id": "e_1794807168434",
+      "source": "wait_for_command_1",
+      "target": "plc_handshake_2",
       "when": "success"
     }
   ]

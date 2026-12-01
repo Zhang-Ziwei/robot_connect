@@ -1,0 +1,203 @@
+{
+  "id": "zhanting_open_and_pour",
+  "name": "开盖并倒液",
+  "description": "抓料瓶到开盖器、开盖、取瓶倒液到左侧暂存瓶并把试剂瓶放到右侧机器人前、开盖取料完成。做完记下 open_pick_done；任一步失败记下 open_pick_failed 并以失败结束，双机台主图的左侧据此决定开始还是放弃。",
+  "role": "subflow",
+  "enabled": false,
+  "start": "arm_open",
+  "layout": {
+    "direction": "TB"
+  },
+  "context_vars": {},
+  "var_scope": {
+    "open_pick_done": "protected",
+    "open_pick_failed": "protected"
+  },
+  "nodes": [
+    {
+      "id": "arm_open",
+      "type": "send_http",
+      "label": "机械臂：抓取料瓶到开盖器",
+      "params": {
+        "url": "{{arm_url}}",
+        "method": "POST",
+        "body": {
+          "task": "{{arm_tasks.load_to_opener}}",
+          "extra_params": {}
+        },
+        "timeout": 120,
+        "success_field": "{{arm_success_field}}",
+        "success_value": "{{arm_success_value}}",
+        "result_var": "arm_load_response"
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "open_start",
+      "type": "plc_handshake",
+      "label": "PLC：开盖启动并等完成",
+      "params": {
+        "command": "open_start",
+        "state": "open_state",
+        "ready_value": 1,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 3
+      },
+      "x": 40,
+      "y": 160
+    },
+    {
+      "id": "arm_pour",
+      "type": "send_http",
+      "label": "机械臂：从开盖器取瓶，倒液到左侧暂存瓶。",
+      "params": {
+        "url": "{{arm_url}}",
+        "method": "POST",
+        "body": {
+          "task": "{{arm_tasks.pour_bottle}}",
+          "extra_params": {}
+        },
+        "timeout": 120,
+        "success_field": "{{arm_success_field}}",
+        "success_value": "{{arm_success_value}}",
+        "result_var": "arm_pour_response"
+      },
+      "x": 40,
+      "y": 400
+    },
+    {
+      "id": "open_finish",
+      "type": "plc_handshake",
+      "label": "PLC：开盖取料完成",
+      "params": {
+        "command": "open_finish",
+        "state": "open_state",
+        "ready_value": 3,
+        "timeout": 120,
+        "reset_after": true,
+        "pulse_seconds": 0.2
+      },
+      "x": 40,
+      "y": 300
+    },
+    {
+      "id": "mark_open_done",
+      "type": "set_variable",
+      "label": "记下开盖取料已完成",
+      "params": {
+        "var": "open_pick_done",
+        "op": "set",
+        "value": "1"
+      },
+      "x": 40,
+      "y": 560
+    },
+    {
+      "id": "mark_open_failed",
+      "type": "set_variable",
+      "label": "记下倒液未完成",
+      "params": {
+        "var": "open_pick_failed",
+        "op": "set",
+        "value": "1"
+      },
+      "x": 280,
+      "y": 560
+    },
+    {
+      "id": "fail_open",
+      "type": "fail_flow",
+      "label": "倒液未完成，右侧不开始",
+      "params": {
+        "message": "倒液失败，右侧机台不开始"
+      },
+      "x": 280,
+      "y": 680
+    },
+    {
+      "id": "arm_put",
+      "type": "send_http",
+      "label": "然后再放到右侧机器人面前。",
+      "params": {
+        "method": "POST",
+        "headers": {},
+        "body": {
+          "task": "put_bottle",
+          "extra_params": {}
+        },
+        "timeout": 120,
+        "response_mode": "completed",
+        "url": "{{arm_url}}",
+        "success_field": "success",
+        "success_value": true,
+        "result_var": ""
+      },
+      "x": 40,
+      "y": 680
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_arm_open",
+      "source": "arm_open",
+      "target": "open_start",
+      "when": "success"
+    },
+    {
+      "id": "e_arm_open_fail",
+      "source": "arm_open",
+      "target": "mark_open_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_open_start_fail",
+      "source": "open_start",
+      "target": "mark_open_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_pour_fail",
+      "source": "arm_pour",
+      "target": "mark_open_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_reset_fail",
+      "source": "open_finish",
+      "target": "mark_open_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_mark_fail",
+      "source": "mark_open_failed",
+      "target": "fail_open",
+      "when": "success"
+    },
+    {
+      "id": "e_1794722741688",
+      "source": "open_start",
+      "target": "open_finish",
+      "when": "success"
+    },
+    {
+      "id": "e_1794722755334",
+      "source": "open_finish",
+      "target": "arm_pour",
+      "when": "success"
+    },
+    {
+      "id": "e_1794732028094",
+      "source": "arm_pour",
+      "target": "mark_open_done",
+      "when": "success"
+    },
+    {
+      "id": "e_1794732043431",
+      "source": "mark_open_done",
+      "target": "arm_put",
+      "when": "default"
+    }
+  ]
+}

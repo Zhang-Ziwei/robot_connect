@@ -1,0 +1,74 @@
+{
+  "id": "zhongliang_main",
+  "name": "中粮主流程",
+  "description": "唯一激活的入口。上位机发 ZL_MATERIAL：A 点有物料就取一瓶；没有就走放置轮。完成后回到等待，下一条告知有物料可以继续。keep_running 为 false 时本轮结束后停止。",
+  "version": 1,
+  "enabled": true,
+  "start": "wait_material",
+  "context_vars": {
+    "robot_id": "robot_a",
+    "a_pose": "A",
+    "keep_running": true,
+    "upper_url": "",
+    "rear_bottles": []
+  },
+  "nodes": [
+    {
+      "id": "wait_material",
+      "type": "wait_for_command",
+      "label": "上位机：告知有物料",
+      "params": {
+        "event_name": "ZL_MATERIAL",
+        "var_prefix": "material",
+        "dryrun_params": {
+          "a_has_material": false,
+          "d_points": [],
+          "c_points": [],
+          "keep_running": false
+        }
+      },
+      "x": 240,
+      "y": 40
+    },
+    {
+      "id": "has_a",
+      "type": "condition",
+      "label": "A点有物料",
+      "params": {"var": "a_has_material", "op": "truthy"},
+      "x": 240,
+      "y": 180
+    },
+    {
+      "id": "pick",
+      "type": "sub_flow",
+      "label": "子流程：A点取瓶",
+      "params": {"flow": "zhongliang_pick_a"},
+      "x": 40,
+      "y": 340
+    },
+    {
+      "id": "place",
+      "type": "sub_flow",
+      "label": "子流程：放置一轮",
+      "params": {"flow": "zhongliang_place"},
+      "x": 440,
+      "y": 340
+    },
+    {
+      "id": "again",
+      "type": "condition",
+      "label": "继续等待下一次告知",
+      "params": {"var": "keep_running", "op": "truthy"},
+      "x": 240,
+      "y": 500
+    }
+  ],
+  "edges": [
+    {"id": "e_wait", "source": "wait_material", "target": "has_a", "when": "success"},
+    {"id": "e_a_yes", "source": "has_a", "target": "pick", "when": "true"},
+    {"id": "e_a_no", "source": "has_a", "target": "place", "when": "false"},
+    {"id": "e_pick", "source": "pick", "target": "again", "when": "success"},
+    {"id": "e_place", "source": "place", "target": "again", "when": "success"},
+    {"id": "e_again", "source": "again", "target": "wait_material", "when": "true"}
+  ]
+}

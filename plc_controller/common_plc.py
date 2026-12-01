@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import logging
 import math
 import struct
 import threading
@@ -34,6 +35,12 @@ class PlcStopped(PlcError):
     pass
 
 
+# 清零是读改写，一次接收超时不代表 PLC 没执行。多试几次，避免把输出位留在 1。
+# 超时后 PLC 还会占着旧连接，隔 0.2 秒立刻重连会被拒绝，所以两次之间留出时间。
+_OUTPUT_RESET_ATTEMPTS = 4
+_OUTPUT_RESET_PAUSE = 2.0
+
+
 def _integer(value, field, minimum=0, maximum=None):
     if isinstance(value, bool) or value is None or value == "":
         raise PlcConfigurationError(f"{field} 必须明确配置为整数")
@@ -56,6 +63,15 @@ def _seconds(value, field):
     if not math.isfinite(number) or number <= 0:
         raise PlcConfigurationError(f"{field} 必须是正数秒数")
     return number
+
+
+def _reset_failure_text(exc) -> str:
+    text = str(exc)
+    if "Connection timed out" in text or "timed out" in text:
+        return "接收超时"
+    if "Unreachable peer" in text:
+        return "暂时连不上"
+    return "通信失败"
 
 
 def bool_value(value):
@@ -171,14 +187,28 @@ class PlcClient:
         target = _value(spec, value)
         deadline = time.monotonic() + _seconds(timeout, "timeout")
         interval = _seconds(poll, "poll")
+        last_error = None
+        current = None
         while True:
             _check_stop(stop_event)
-            current = self.read(point)
+            try:
+                current = self.read(point)
+                last_error = None
+            except (PlcConfigurationError, PlcStopped):
+                raise
+            except PlcError as exc:
+                # 等待期间链路闪断或接收超时，丢掉这次会话后继续等到握手超时。
+                last_error = exc
+                current = None
             _check_stop(stop_event)
             if current == target:
                 return True
             left = deadline - time.monotonic()
             if left <= 0:
+                if last_error is not None:
+                    raise PlcError(
+                        f"等待 PLC {point}={target} 超时，最后一次读取失败: {last_error}"
+                    ) from last_error
                 raise PlcError(f"等待 PLC {point}={target} 超时，当前值={current}")
             if stop_event is not None:
                 stop_event.wait(min(interval, left))
@@ -238,12 +268,34 @@ class PlcClient:
         finally:
             try:
                 if attempted and (reset or not succeeded):
-                    if self.write(command, False) is False:
-                        raise PlcError(f"PLC 输出 {command} 清零失败，需现场确认")
-            except Exception as exc:
-                raise PlcError(f"PLC 输出 {command} 清零失败，需现场确认: {exc}") from exc
+                    self._reset_output(command, stop_event)
             finally:
                 command_lock.release()
+
+    def _reset_output(self, command, stop_event):
+        """把握手输出写回 0。链路超时或断开时隔几秒重连再写，多次仍失败才上报。"""
+        last_error = None
+        for attempt in range(1, _OUTPUT_RESET_ATTEMPTS + 1):
+            try:
+                if self.write(command, False) is not False:
+                    return
+                last_error = PlcError(f"PLC 输出 {command} 清零失败")
+            except (PlcConfigurationError, PlcStopped):
+                raise
+            except Exception as exc:
+                last_error = exc
+            if attempt >= _OUTPUT_RESET_ATTEMPTS:
+                break
+            print(
+                f"PLC 输出 {command} 清零未成功（{_reset_failure_text(last_error)}），"
+                f"准备第 {attempt + 1}/{_OUTPUT_RESET_ATTEMPTS} 次",
+                flush=True,
+            )
+            if stop_event is not None:
+                stop_event.wait(_OUTPUT_RESET_PAUSE)
+            else:
+                time.sleep(_OUTPUT_RESET_PAUSE)
+        raise PlcError(f"PLC 输出 {command} 清零失败，需现场确认: {last_error}") from last_error
 
     def close(self):
         pass
@@ -253,6 +305,7 @@ class S7PlcClient(PlcClient):
     def __init__(self, config, transport=None):
         super().__init__(config)
         self._transport = transport
+        self._own_transport = transport is None
         self._connected = False
 
     def _connect(self):
@@ -264,6 +317,9 @@ class S7PlcClient(PlcClient):
             except ImportError as exc:
                 raise PlcError("S7 需要安装 python-snap7") from exc
             self._transport = snap7.client.Client()
+            self._own_transport = True
+            # snap7 会把原始错误打到控制台，例如 b' ISO : Connection timed out'。失败原因由本模块说明。
+            logging.getLogger("snap7").setLevel(logging.CRITICAL)
             # Bound individual socket operations so stop requests are not held indefinitely.
             try:
                 from snap7.type import Parameter
@@ -276,6 +332,19 @@ class S7PlcClient(PlcClient):
                                 tcp_port=self.config["port"])
         self._connected = True
         return self._transport
+
+    def _drop(self):
+        """对端断开或接收超时后，这次会话不能再复用。自建的客户端直接丢掉，下次新建。"""
+        self._connected = False
+        transport = self._transport
+        if transport is None:
+            return
+        try:
+            transport.disconnect()
+        except Exception:
+            pass
+        if self._own_transport:
+            self._transport = None
 
     def _bytes(self, transport, spec, size):
         data = bytearray(transport.db_read(spec["db"], spec["byte"], size))
@@ -290,6 +359,7 @@ class S7PlcClient(PlcClient):
                 data = self._bytes(self._connect(), spec, 1 if spec["type"] == "BOOL" else 2)
                 return bool(data[0] & (1 << spec["bit"])) if spec["type"] == "BOOL" else struct.unpack(">h", data)[0]
             except Exception as exc:
+                self._drop()
                 raise PlcError(f"读取 S7 {point} 失败: {exc}") from exc
 
     def _read_block(self, spec, count):
@@ -298,6 +368,7 @@ class S7PlcClient(PlcClient):
                 data = self._bytes(self._connect(), spec, count * 2)
                 return [item[0] for item in struct.iter_unpack(">h", bytes(data))]
             except Exception as exc:
+                self._drop()
                 raise PlcError(f"读取 S7 DB{spec['db']} 字节 {spec['byte']} 起 {count} 个字失败: {exc}") from exc
 
     def write(self, point, value):
@@ -318,6 +389,7 @@ class S7PlcClient(PlcClient):
                     raise PlcError(f"db_write 返回错误码 {result}")
                 return True
             except Exception as exc:
+                self._drop()
                 raise PlcError(f"写入 S7 {point} 失败: {exc}") from exc
 
     def close(self):

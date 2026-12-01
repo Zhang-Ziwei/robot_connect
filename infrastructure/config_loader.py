@@ -35,6 +35,7 @@ _PROJECT_CONFIG_DIRS: Dict[str, str] = {
     "CONST_FLOW": os.path.normpath(os.path.join(_INFRA_DIR, "..", "programs", "CONST_FLOW")),
     "XINXIANG": os.path.normpath(os.path.join(_INFRA_DIR, "..", "programs", "XINXIANG")),
     "ZHANTING": os.path.normpath(os.path.join(_INFRA_DIR, "..", "programs", "ZHANTING")),
+    "ZHONGLIANG": os.path.normpath(os.path.join(_INFRA_DIR, "..", "programs", "ZHONGLIANG")),
 }
 
 # 图形化试点项目的配置很薄（只写 robots / 端口），共用段（自动充电、导航地图运行时
@@ -326,10 +327,11 @@ def get_navigation_map_config() -> Dict[str, Any]:
     
     返回:
         {
-            "auto_set_on_connect": bool,   # 连接后是否自动下发地图（默认 True）
-            "wait_idle_timeout": int,      # 等待导航空闲的最长秒数（默认 60）
-            "service_timeout": int,        # set_map 服务调用超时秒数（默认 30）
-            "skip_if_same": bool,          # 当前地图相同则跳过（默认 True）
+            "auto_set_on_connect": bool,     # START_WORKING 后是否设置地图
+            "auto_set_localization": bool,  # START_WORKING 后是否自动定位
+            "wait_idle_timeout": int,        # 等待导航空闲的最长秒数（默认 60）
+            "service_timeout": int,          # set_map 服务调用超时秒数（默认 30）
+            "skip_if_same": bool,            # 当前地图相同则跳过（默认 True）
         }
     """
     config = load_config()

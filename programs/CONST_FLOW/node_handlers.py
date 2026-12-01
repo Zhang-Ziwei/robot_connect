@@ -101,7 +101,6 @@ def build_handler_registry(
 
     def handle_navigate(node: FlowNode, ctx: FlowContext) -> bool:
         _ensure_extra(ctx)
-        adapter = _adapter(ctx)
         robot_id = _robot_id(node, ctx)
         robot = _get_robot(robot_id)
         if robot is None or not robot.is_connected():
@@ -111,10 +110,11 @@ def build_handler_registry(
         if not pose_name:
             logger.error(_LOG, f"navigate 节点 {node.id} 未指定 pose")
             return False
-        if adapter:
-            adapter.set_status(RobotLiveStatus.MOVING)
         timeout = float(_param(node, ctx, "timeout", ConstTimeout.NAVIGATION) or ConstTimeout.NAVIGATION)
-        return robot_ops.nav_to(ctx, robot, pose_name, timeout)
+        skip = node.params.get("skip_if_at_pose", True)
+        if isinstance(skip, str):
+            skip = skip.strip().lower() not in ("0", "false", "no", "")
+        return robot_ops.nav_to(ctx, robot, pose_name, timeout, skip_if_at_pose=bool(skip))
 
     def handle_send_operation(node: FlowNode, ctx: FlowContext) -> bool:
         _ensure_extra(ctx)
@@ -126,9 +126,12 @@ def build_handler_registry(
         call_type = node.params.get("call_type", "service")
         task = _param(node, ctx, "task")
         area = _param(node, ctx, "area", "") or ""
-        extra_params = _as_extra_params(_param(node, ctx, "extra_params", {}))
+        extra_params = robot_ops.normalize_task_extra(
+            task, _as_extra_params(_param(node, ctx, "extra_params", {})),
+        )
         timeout = float(_param(node, ctx, "timeout", ConstTimeout.ROBOT_ACTION) or ConstTimeout.ROBOT_ACTION)
         if call_type == "action":
+            logger.info(_LOG, f"操作 action task={task} area={area} extra={extra_params}")
             result = send_task_action(
                 robot, task=task, area=area, extra_params=extra_params,
                 spec=CONST_TASK_ACTION_SPEC, timeout=timeout,
@@ -369,6 +372,47 @@ def build_handler_registry(
         ctx.set("end_station_details", data.get("stationDetails") or [])
         return True
 
+    def handle_next_installed(node: FlowNode, ctx: FlowContext) -> bool:
+        """
+        按 station_cursor 从 installed_stations 取当前工位，写入 station_seq / station_pose。
+        游标由流程图自己加一。走完且 clear_when_done 时清空已装清单。
+        """
+        stations = list(ctx.get("installed_stations") or [])
+        index_var = _param(node, ctx, "index_var", "station_cursor") or "station_cursor"
+        cursor = _as_int(ctx.get(index_var), 0)
+        if cursor >= len(stations):
+            ctx.set("has_next_station", False)
+            if bool(node.params.get("clear_when_done")):
+                ctx.set("installed_stations", [])
+                ctx.set("placed_this_round", 0)
+                logger.info(_LOG, "已装工位已走完，清空 installed_stations")
+            else:
+                logger.info(_LOG, f"已装工位已走完 cursor={cursor} total={len(stations)}")
+            return True
+        seq = _as_int(stations[cursor], 0)
+        pose = PoseType.station(seq)
+        ctx.set("has_next_station", True)
+        ctx.set("station_seq", seq)
+        ctx.set("station_pose", pose)
+        mode = str(node.params.get("extra_mode") or "by_passed")
+        if mode == "reinstall":
+            ctx.set("uninstall_extra", {"reinstall": True, "is_passed": False})
+        elif mode == "by_passed":
+            details = {}
+            for item in (ctx.get("end_station_details") or []):
+                if isinstance(item, dict):
+                    details[station_seq_of(item, -1)] = bool(item.get("isPassed"))
+            passed = bool(details.get(seq, False))
+            ctx.set("uninstall_extra", {"is_passed": passed})
+            logger.info(_LOG, f"工位 {seq} 检定 isPassed={passed}")
+        logger.info(_LOG, f"取已装工位 cursor={cursor} seq={seq} pose={pose} mode={mode}")
+        return True
+
+    def handle_abort(node: FlowNode, ctx: FlowContext) -> bool:
+        message = _param(node, ctx, "message", "") or node.label or "子流程中止"
+        logger.error(_LOG, str(message))
+        return False
+
     def handle_reinstall_all(node: FlowNode, ctx: FlowContext) -> bool:
         _ensure_extra(ctx)
         adapter = _adapter(ctx)
@@ -512,6 +556,8 @@ def build_handler_registry(
         "const_consume_gauge": handle_consume_gauge,
         "const_mqtt_start": handle_mqtt_start,
         "const_wait_end": handle_wait_end,
+        "const_next_installed": handle_next_installed,
+        "const_abort": handle_abort,
         "const_reinstall_all": handle_reinstall_all,
         "const_uninstall_all": handle_uninstall_all,
         "const_call_human": handle_call_human,
@@ -663,8 +709,31 @@ NODE_TYPE_SCHEMAS: Dict[str, Dict] = {
         ],
         "outputs": ["success", "failure"],
     },
+    "const_next_installed": {
+        "label": "取下一个已装工位",
+        "category": "ConST / 工位",
+        "fields": [
+            {"name": "index_var", "type": "text", "label": "游标变量", "default": "station_cursor",
+             "hint": "图上先把这个变量置 0，每处理完一个工位再 +1"},
+            {"name": "extra_mode", "type": "select", "label": "拆表参数",
+             "options": ["by_passed", "reinstall", "none"], "default": "by_passed",
+             "hint": "by_passed=按检定 isPassed 写 uninstall_extra；reinstall=重插参数；none=只写工位"},
+            {"name": "clear_when_done", "type": "checkbox", "label": "走完后清空已装工位",
+             "default": False},
+        ],
+        "outputs": ["default"],
+    },
+    "const_abort": {
+        "label": "中止本流程",
+        "category": "控制流",
+        "fields": [
+            {"name": "message", "type": "text", "label": "日志说明",
+             "hint": "本节点失败，外层按失败出口处理（例如等人工复位后重试整段）"},
+        ],
+        "outputs": ["failure"],
+    },
     "const_reinstall_all": {
-        "label": "泄漏后全部工位重装",
+        "label": "泄漏后全部工位重装（旧版整块）",
         "category": "ConST / 工位",
         "fields": [
             {"name": "timeout", "type": "number", "label": "动作超时秒数", "default": 1200},
@@ -672,7 +741,7 @@ NODE_TYPE_SCHEMAS: Dict[str, Dict] = {
         "outputs": ["success", "failure"],
     },
     "const_uninstall_all": {
-        "label": "按结果拆表回后部",
+        "label": "按结果拆表回后部（旧版整块）",
         "category": "ConST / 工位",
         "fields": [
             {"name": "timeout", "type": "number", "label": "动作超时秒数", "default": 1200},
@@ -702,7 +771,11 @@ STEP_OPTIONS = [
 #: 不在编辑器面板上显示的节点类型。
 #: 处理器仍然注册着（旧流程图还能跑），只是不希望有人再拖它到新图上——
 #: const_install_station 的编排写死在 Python 里，正是这次要解决的问题。
-HIDDEN_NODE_TYPES = ["const_install_station"]
+HIDDEN_NODE_TYPES = [
+    "const_install_station", "const_reinstall_all", "const_uninstall_all",
+    # 已改成内置的数据块或流程失败。处理函数留着，现场旧图还能跑。
+    "const_abort", "const_parse_box", "const_mark_installed", "const_consume_gauge",
+]
 
 
 def validate_graph(graph: Dict[str, Any]) -> List[str]:
@@ -719,7 +792,23 @@ def validate_graph(graph: Dict[str, Any]) -> List[str]:
     也抓不到节点画了但没接上的情况。
     """
     nodes = {n.get("id"): n for n in graph.get("nodes", [])}
-    starts = [nid for nid, n in nodes.items() if n.get("type") == "const_mark_installed"]
+    def marks_installed(node: Dict[str, Any]) -> bool:
+        if node.get("type") == "const_mark_installed":
+            return True
+        params = node.get("params") or {}
+        return (node.get("type") == "list_update"
+                and params.get("list") == "installed_stations"
+                and params.get("action") in ("append", "append_unique"))
+
+    def consumes_gauge(node: Dict[str, Any]) -> bool:
+        if node.get("type") == "const_consume_gauge":
+            return True
+        params = node.get("params") or {}
+        return (node.get("type") == "set_variable"
+                and params.get("var") == "remaining"
+                and (params.get("op") or "set") == "sub")
+
+    starts = [nid for nid, n in nodes.items() if marks_installed(n)]
     if not starts:
         return []      # 这张图不负责装表收尾（比如内层的"装一次表"），不管
 
@@ -732,7 +821,7 @@ def validate_graph(graph: Dict[str, Any]) -> List[str]:
         seen, stack, reached = {start}, [start], False
         while stack:
             cur = stack.pop()
-            if nodes.get(cur, {}).get("type") == "const_consume_gauge":
+            if consumes_gauge(nodes.get(cur) or {}):
                 reached = True
                 break
             for nxt in adj.get(cur, []):

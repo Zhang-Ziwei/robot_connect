@@ -52,6 +52,7 @@
     },
     "navigation_map": {
         "auto_set_on_connect": true,
+        "auto_set_localization": true,
         "wait_idle_timeout": 60,
         "service_timeout": 30,
         "skip_if_same": true
@@ -147,8 +148,9 @@
         ]
     },
     "kaiao_component": {
-        "_comment": "KAIAO 零件单件重量(kg)，供现场维护。分拣放入货架后按类型累计；从货架取箱时累计重量 >= heavy_box_threshold_kg 则调用 pick_up_heavy_box，放箱成对调用 put_down_heavy_box。改完后 RESET_SYSTEM 或重启生效。",
+        "_comment": "零件单件重量(kg)。weight_kg 里多写一个名字就是新增零件类型。vla_types 里的名字取件时导航到 component_car_vla，其余导航到 component_car。分拣放入货架后按类型累计；从货架取箱时累计重量 >= heavy_box_threshold_kg 则调用 pick_up_heavy_box。Docker 现场改 /config/robot_config.json 的这一段。改完后 RESET_SYSTEM 或重启生效。",
         "heavy_box_threshold_kg": 0.8,
+        "vla_types": ["black_square", "white_support_assy", "white_support"],
         "weight_kg": {
             "black_screw": 0.2,
             "black_tube": 0.2,
@@ -166,7 +168,8 @@
         "_comment": "KAIAO 项目导航点位坐标",
         "KAIAO": {
             "agv_car0_0": [[-0.23, -1.51, 0, 0, 0, -0.71, 0.7]],
-            "component_car": [[-0.45, 2.17, 0, 0, 0, 0.71, 0.71]],
+            "component_car": [[-0.43, 2.13, 0.0, 0.0, 0.0, 0.71, 0.71]],
+            "component_car_vla": [[-0.63, 2.20, 0.0, 0.0, 0.0, 0.71, 0.71]],
             "home": [[-0.48, 1.2, 0, 0, 0, 0.71, 0.71]],
             "point1": [[0, 0, 0, 0, 0, 0, 1]],
             "point2": [[0, 0, 0, 0, 0, 0, 1]],

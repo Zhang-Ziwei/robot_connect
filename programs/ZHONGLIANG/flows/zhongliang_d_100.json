@@ -1,0 +1,167 @@
+{
+  "id": "zhongliang_d_100",
+  "name": "D点：后部暂存区100ml",
+  "description": "在 D 点循环后部暂存区里还没放置的 100ml 瓶子：抓取、放到网台、等上位机扫码，再从回网台抓回放到对应位置。",
+  "version": 1,
+  "enabled": false,
+  "role": "subflow",
+  "start": "bind",
+  "nodes": [
+    {
+      "id": "bind",
+      "type": "list_get",
+      "label": "遍历后部暂存区100ml瓶子",
+      "params": {
+        "list": "rear_bottles",
+        "filter_field": "volume_ml",
+        "filter_value": "100",
+        "expand": true,
+        "found_var": "has_item",
+        "assign": [
+          {
+            "from": "bottle_id",
+            "to": "bound_bottle_id"
+          }
+        ],
+        "missing": "success",
+        "exclude_field": "placed",
+        "exclude_value": true
+      },
+      "x": 80,
+      "y": 40
+    },
+    {
+      "id": "more",
+      "type": "condition",
+      "label": "还有瓶子",
+      "params": {
+        "var": "has_item",
+        "op": "truthy"
+      },
+      "x": 80,
+      "y": 160
+    },
+    {
+      "id": "pick",
+      "type": "send_operation",
+      "label": "操作：后部暂存区抓取指定瓶子",
+      "params": {
+        "call_type": "action",
+        "task": "pick_rear",
+        "area": "rear",
+        "extra_params": {
+          "bottle_id": "{{bottle_id}}",
+          "volume_ml": "{{volume_ml}}",
+          "slot": "{{slot}}"
+        },
+        "timeout": 1200
+      },
+      "x": 80,
+      "y": 300
+    },
+    {
+      "id": "mesh",
+      "type": "send_operation",
+      "label": "操作：放置到对应网台",
+      "params": {
+        "call_type": "action",
+        "task": "place_mesh",
+        "area": "{{mesh}}",
+        "extra_params": {
+          "bottle_id": "{{bottle_id}}",
+          "mesh": "{{mesh}}"
+        },
+        "timeout": 1200
+      },
+      "x": 80,
+      "y": 440
+    },
+    {
+      "id": "scan",
+      "type": "wait_for_command",
+      "label": "上位机：扫码结果",
+      "params": {
+        "event_name": "ZL_SCAN_RESULT",
+        "var_prefix": "scan",
+        "dryrun_params": {
+          "scan_ok": true
+        }
+      },
+      "x": 80,
+      "y": 580
+    },
+    {
+      "id": "back",
+      "type": "send_operation",
+      "label": "操作：从回网台抓回，并放置到对应位置",
+      "params": {
+        "call_type": "action",
+        "task": "pick_mesh_place",
+        "area": "{{slot}}",
+        "extra_params": {
+          "bottle_id": "{{bottle_id}}",
+          "mesh": "{{mesh}}",
+          "slot": "{{slot}}",
+          "place_pose": "{{place_pose}}"
+        },
+        "timeout": 1200
+      },
+      "x": 80,
+      "y": 720
+    },
+    {
+      "id": "mark",
+      "type": "rear_buffer",
+      "label": "这瓶已放置",
+      "params": {
+        "action": "mark_placed"
+      },
+      "x": 80,
+      "y": 860
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_bind",
+      "source": "bind",
+      "target": "more",
+      "when": "success"
+    },
+    {
+      "id": "e_more_yes",
+      "source": "more",
+      "target": "pick",
+      "when": "true"
+    },
+    {
+      "id": "e_pick",
+      "source": "pick",
+      "target": "mesh",
+      "when": "success"
+    },
+    {
+      "id": "e_mesh",
+      "source": "mesh",
+      "target": "scan",
+      "when": "success"
+    },
+    {
+      "id": "e_scan",
+      "source": "scan",
+      "target": "back",
+      "when": "success"
+    },
+    {
+      "id": "e_back",
+      "source": "back",
+      "target": "mark",
+      "when": "success"
+    },
+    {
+      "id": "e_loop",
+      "source": "mark",
+      "target": "bind",
+      "when": "success"
+    }
+  ]
+}

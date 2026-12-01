@@ -1,5 +1,5 @@
 {
-    "_comment": "KAIAO_FLOW 项目配置。本文件覆盖现场 robots / 端口 / callback；自动充电、navigation_map 运行时段等由 load_config 从 programs/KAIAO/robot_config.json 浅合并进来。导航点位仍写在 KAIAO 的 navigation_poses.KAIAO。地图名必须与机器人 get_map_list 返回的一致（现场是 kion_com_3，不是 kaiao_com_3）。",
+    "_comment": "KAIAO_FLOW 项目配置，已包含原 KAIAO robot_config 的全部参数。图形化「配置文件」「点位」「走廊导航」在没有 /config/robot_config.json 时改的就是本文件。段名 navigation_poses.KAIAO 保持不变。robots.robot_a 仍是本图形化现场的地址和地图名 kion_com_3；有 /config/robot_config.json 时那一份优先级更高。",
     "active_project": "KAIAO_FLOW",
     "robots": {
         "robot_a": {
@@ -8,6 +8,13 @@
             "robot_type": "robot_a",
             "enabled": true,
             "navigation_map": "kion_com_3"
+        },
+        "robot_b": {
+            "host": "0.0.0.0",
+            "port": "9091",
+            "robot_type": "robot_b",
+            "enabled": false,
+            "navigation_map": "atc_map"
         }
     },
     "http_server": {
@@ -22,6 +29,65 @@
         "_comment": "上位机用 PICK_BOX_TO_SP 等开任务，不强制 PROCESS_BEGINS。若要连上机器人后必须先开开关，改为 true。",
         "require_process_begins": false
     },
+    "websocket_server": {
+        "enabled": true,
+        "port": 8091,
+        "ssl_enabled": false,
+        "ssl_cert_file": "/config/ssl/cert.pem",
+        "ssl_key_file": "/config/ssl/key.pem",
+        "heartbeat_interval": 30,
+        "max_clients": 100,
+        "default_client_id": "robot_connect_client"
+    },
+    "websocket_client": {
+        "enabled": false,
+        "server_host": "172.16.10.230",
+        "server_port": 8091,
+        "server_path": "/",
+        "ssl_enabled": false,
+        "client_id": "8848",
+        "auth_type": "basic",
+        "auth_token": null,
+        "auth_username": "installer",
+        "auth_password": "Inst@ller1",
+        "reconnect_interval": 5,
+        "reconnect_max_attempts": null,
+        "heartbeat_interval": 30
+    },
+    "robot_connection": {
+        "reconnect_max_attempts": null,
+        "reconnect_interval": 5,
+        "ping_interval": 20,
+        "ping_timeout": 30
+    },
+    "navigation_map": {
+        "auto_set_on_connect": true,
+        "auto_set_localization": true,
+        "wait_idle_timeout": 60,
+        "service_timeout": 30,
+        "skip_if_same": true
+    },
+    "navigation_localization": {
+        "_comment": "导航定位（reloc）配置。auto_set_after_map=true 时，地图设置成功后自动发布重定位请求并等待成功。map_path 留空时使用当前导航地图名。",
+        "auto_set_after_map": true,
+        "method": "auto",
+        "map_path": "",
+        "x_pos": 0.0,
+        "y_pos": 0.0,
+        "z_pos": 0.0,
+        "x_ori": 0.0,
+        "y_ori": 0.0,
+        "z_ori": 0.0,
+        "w_ori": 0.0,
+        "check_timeout": 30,
+        "retry_interval": 5,
+        "max_retries": 5
+    },
+    "http_client": {
+        "_comment": "外部 HTTP 客户端目标服务器地址（主动调用外部服务时填写，如 AJL 对接色谱仪）。host 为空时禁用。",
+        "host": "",
+        "port": 0
+    },
     "callback": {
         "_comment": "异步任务完成后主动 POST 结果。对方须返回 {received:true}；未确认则按 retry_interval 重发，最多 retry 次。上位机未接入时 enabled=false 即可。本机 mock：url 改为 http://127.0.0.1:8099/callback，并运行 tools/callback_server.py。图形化「配置文件」里直接改本段。",
         "enabled": true,
@@ -29,5 +95,104 @@
         "timeout": 10,
         "retry": 3,
         "retry_interval": 10
+    },
+    "kaiao_waypoint": {
+        "_comment": "狭长走廊自动插入中间过渡点。走廊沿 Y：agv_car 在 −Y 端，零件车在 +Y 端；两侧货架朝 ±X。图形化编辑器「运行控制 → 配置文件」里按字段注释修改；改完后 RESET_SYSTEM 或重启 main.py。",
+        "_comments": {
+            "angle_threshold_deg": "起点与终点偏航角差超过该值才插入中间点。货架（±X）与走廊端点（±Y）通常差约 90°。",
+            "end_yaw_half_width_deg": "相对 ±Y 轴左右各这么多度算走廊端点（agv_car / component_car）；其余算货架。过窄会把端点误判成货架。",
+            "pose_match_radius": "判断当前位姿是否靠近某个配置点位的距离阈值（米）。应小于相邻货架格间距。",
+            "angle_offset_deg": "货架与 agv_car / 零件车之间，平移到位后的原地旋转角，一般 90°。",
+            "end_to_side_dx": "从端点去货架时中间平移点的 X 偏移（米）。",
+            "end_to_side_dy": "从端点去货架时中间平移点的 Y 偏移（米），通常为 0。",
+            "end_to_side_agv_extra_dy": "从 agv_car 去 shelf0_3 / shelf1_3：比「目标正前方」再沿走廊远离 AGV 多退这么多，adjust 并转向后再向 AGV 平移同样距离回来。",
+            "end_to_side_agv_from": "该多退路径的起点，通常只有 agv_car0_0。",
+            "end_to_side_agv_to": "该多退路径的终点货架格，默认 shelf0_3 / shelf1_3。",
+            "side_to_end_dx": "普通货架去端点时先沿 X 平移的距离（米）。近 AGV 格持箱去 agv_car 不走这条。",
+            "side_to_end_dy": "普通货架去端点的 Y 偏移，通常为 0。",
+            "side_to_side_same_retreat_dx": "沿朝向反方向退入走廊的距离。同货架持箱第一步，以及两侧货架互搬、近 AGV 持箱去 agv_car。adjust_pose 在此后执行。",
+            "side_to_side_approach_dx": "两侧货架互搬有箱：走到目标点沿朝向后退这么多，再转向进入。同货架不用。",
+            "side_to_end_agv_clear_dy": "近 AGV 格持箱去 agv_car：后退并校正后，沿走廊远离 AGV 再平移这么多，然后才转 90°，避免箱子撞货架。",
+            "side_to_end_agv_clear_from": "需避让的起点货架格点位名，对应 (0,*,3)/(1,*,3)。",
+            "side_to_end_agv_clear_to": "避让场景的终点，通常只有 agv_car0_0。",
+            "side_to_side_mid_1": "旧版异侧货架撤退点（靠近 AGV）。当前主路径已改为后退+转向零件车。",
+            "side_to_side_mid_2": "旧版异侧货架撤退点（靠近零件车）。"
+        },
+        "angle_threshold_deg": 45.0,
+        "end_yaw_half_width_deg": 45.0,
+        "angle_offset_deg": 90.0,
+        "end_to_side_dx": 0.1,
+        "end_to_side_dy": 0.0,
+        "end_to_side_agv_extra_dy": 0.2,
+        "end_to_side_agv_from": ["agv_car0_0"],
+        "end_to_side_agv_to": ["shelf0_3", "shelf1_3"],
+        "side_to_end_dx": 0.4,
+        "side_to_end_dy": 0.0,
+        "side_to_end_agv_clear_dy": 0.4,
+        "side_to_end_agv_clear_from": ["shelf0_3", "shelf1_3"],
+        "side_to_end_agv_clear_to": ["agv_car0_0"],
+        "pose_match_radius": 0.28,
+        "side_to_side_same_retreat_dx": 0.3,
+        "side_to_side_approach_dx": 0.4,
+        "side_to_side_mid_1": [
+            [-0.58, -0.8, 0.0, 0.0, 0.0, 0.71, 0.71]
+        ],
+        "side_to_side_mid_2": [
+            [-0.58, 2.1, 0.0, 0.0, 0.0, -0.71, 0.71]
+        ]
+    },
+    "kaiao_component": {
+        "_comment": "零件单件重量(kg)。weight_kg 里多写一个名字就是新增零件类型。vla_types 里的名字取件时导航到 component_car_vla，其余导航到 component_car。分拣放入货架后按类型累计；从货架取箱时累计重量 >= heavy_box_threshold_kg 则调用 pick_up_heavy_box。Docker 现场改 /config/robot_config.json 的这一段。改完后重置系统或重启生效。",
+        "heavy_box_threshold_kg": 0.8,
+        "vla_types": ["black_square", "white_support_assy", "white_support"],
+        "weight_kg": {
+            "black_screw": 0.2,
+            "black_tube": 0.2,
+            "black_square": 0.2,
+            "black_joystick": 0.5,
+            "black_fan": 0.2,
+            "yellow_hinge": 0.2,
+            "white_support_assy": 0.2,
+            "wire_harness": 0.2,
+            "white_support": 0.2,
+            "white_iron_sheet": 0.2
+        }
+    },
+    "navigation_poses": {
+        "_comment": "KAIAO 项目导航点位坐标。段名保持 KAIAO，KAIAO 与 KAIAO_FLOW 都读这一段。",
+        "KAIAO": {
+            "agv_car0_0": [[-0.23, -1.51, 0, 0, 0, -0.71, 0.7]],
+            "component_car": [[-0.43, 2.13, 0.0, 0.0, 0.0, 0.71, 0.71]],
+            "component_car_vla": [[-0.63, 2.20, 0.0, 0.0, 0.0, 0.71, 0.71]],
+            "home": [[-0.48, 1.2, 0, 0, 0, 0.71, 0.71]],
+            "point1": [[0, 0, 0, 0, 0, 0, 1]],
+            "point2": [[0, 0, 0, 0, 0, 0, 1]],
+            "point3": [[0, 0, 0, 0, 0, 0, 1]],
+            "point4": [[0, 0, 0, 0, 0, 0, 1]],
+            "point5": [[0, 0, 0, 0, 0, 0, 1]],
+            "shelf0_0": [[-0.82, 1.32, 0, 0, 0, 1, 0]],
+            "shelf0_1": [[-0.82, 0.89, 0, 0, 0, 1, 0]],
+            "shelf0_2": [[-0.62, -0.38, 0, 0, 0, 1, 0.02]],
+            "shelf0_3": [[-0.82, -0.05, 0, 0, 0, 1, 0]],
+            "shelf1_0": [[-0.35, 1.25, 0, 0, 0, 0, 1]],
+            "shelf1_1": [[-0.35, 0.82, 0, 0, 0, 0, 1]],
+            "shelf1_2": [[-0.35, 0.48, 0, 0, 0, 0, 1]],
+            "shelf1_3": [[-0.35, 0.02, 0, 0, 0, 0, 1]]
+        }
+    },
+    "auto_charging": {
+        "enabled": false,
+        "require_battery_on_startup": false,
+        "battery_wait_timeout": 60,
+        "check_interval": 60,
+        "low_threshold": 0.2,
+        "charging_done_threshold": 0.99,
+        "charging_accept_task_threshold": 0.3,
+        "charging_status_check_delay": 30,
+        "charging_status_max_retries": 3,
+        "charging_done_home_poses": {
+            "robot_a": "home",
+            "robot_b": "home"
+        }
     }
 }

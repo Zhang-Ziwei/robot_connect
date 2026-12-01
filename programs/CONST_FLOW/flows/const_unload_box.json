@@ -1,0 +1,176 @@
+{
+  "id": "const_unload_box",
+  "name": "下料并等工位全空",
+  "description": "导航到下料货架放下空箱，去搬箱等待区，等全部工位都空出来。每步失败都等人工复位后重做。",
+  "role": "subflow",
+  "enabled": false,
+  "start": "n_nav_out",
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "n_nav_out",
+      "type": "navigate",
+      "label": "导航到下料货架",
+      "params": {
+        "robot_id": "robot_a",
+        "pose": "outbound_shelf",
+        "skip_if_at_pose": true,
+        "timeout": 180
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "wait_reset_n_nav_out",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
+      "params": {
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
+      },
+      "x": 280,
+      "y": 40
+    },
+    {
+      "id": "n_put",
+      "type": "send_operation",
+      "label": "放下后部箱子",
+      "params": {
+        "call_type": "action",
+        "service": "robot_task",
+        "robot_id": "robot_a",
+        "task": "put_down_box",
+        "area": "outbound_shelf",
+        "timeout": 1200
+      },
+      "x": 40,
+      "y": 160
+    },
+    {
+      "id": "wait_reset_n_put",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
+      "params": {
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
+      },
+      "x": 280,
+      "y": 160
+    },
+    {
+      "id": "n_nav_wait",
+      "type": "navigate",
+      "label": "去搬箱等待区",
+      "params": {
+        "robot_id": "robot_a",
+        "pose": "box_wait",
+        "skip_if_at_pose": true,
+        "timeout": 180
+      },
+      "x": 40,
+      "y": 280
+    },
+    {
+      "id": "wait_reset_n_nav_wait",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
+      "params": {
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
+      },
+      "x": 280,
+      "y": 280
+    },
+    {
+      "id": "n_free",
+      "type": "const_stations_all_free",
+      "label": "全部工位待装表?",
+      "params": {},
+      "x": 40,
+      "y": 400
+    },
+    {
+      "id": "n_free_delay",
+      "type": "delay",
+      "label": "工位未全部空闲",
+      "params": {
+        "seconds": 5
+      },
+      "x": 280,
+      "y": 400
+    }
+  ],
+  "edges": [
+    {
+      "id": "e37",
+      "source": "n_nav_out",
+      "target": "n_put",
+      "when": "success"
+    },
+    {
+      "id": "e37b",
+      "source": "n_nav_out",
+      "target": "wait_reset_n_nav_out",
+      "when": "failure"
+    },
+    {
+      "id": "e38",
+      "source": "n_put",
+      "target": "n_nav_wait",
+      "when": "success"
+    },
+    {
+      "id": "e38b",
+      "source": "n_put",
+      "target": "wait_reset_n_put",
+      "when": "failure"
+    },
+    {
+      "id": "e39",
+      "source": "n_nav_wait",
+      "target": "n_free",
+      "when": "success"
+    },
+    {
+      "id": "e39b",
+      "source": "n_nav_wait",
+      "target": "wait_reset_n_nav_wait",
+      "when": "failure"
+    },
+    {
+      "id": "e41",
+      "source": "n_free",
+      "target": "n_free_delay",
+      "when": "failure"
+    },
+    {
+      "id": "e42",
+      "source": "n_free_delay",
+      "target": "n_free",
+      "when": "default"
+    },
+    {
+      "id": "e_wait_nav_out",
+      "source": "wait_reset_n_nav_out",
+      "target": "n_nav_out",
+      "when": "success"
+    },
+    {
+      "id": "e_wait_put",
+      "source": "wait_reset_n_put",
+      "target": "n_put",
+      "when": "success"
+    },
+    {
+      "id": "e_wait_nav_wait",
+      "source": "wait_reset_n_nav_wait",
+      "target": "n_nav_wait",
+      "when": "success"
+    }
+  ]
+}

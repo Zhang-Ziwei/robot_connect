@@ -16,7 +16,8 @@ BaseCmdDispatcher — 通用命令分发器基类
   - 不导入任何业务项目（programs.*）
   - 不依赖 TJSH 特有资源（bottle_manager / task_optimizer 等）
   - 子类继承后通过 __init__ 扩展 handler_map，覆盖
-    handle_reset_system 清理自身事件
+    _shutdown_projects 清理自身事件（不要覆盖 handle_reset_system，
+    重置是系统级指令，项目代码不能拦下它）
 """
 
 import threading
@@ -45,6 +46,7 @@ from infrastructure.constants import (
     make_error_response,
     make_success_response,
 )
+from infrastructure import system_interrupt
 from infrastructure.error_logger import get_error_logger
 from infrastructure.config_loader import reload_config, display_config_info
 from network.websocket_client import get_websocket_client
@@ -94,6 +96,14 @@ class BaseCmdDispatcher:
         "RESET_SYSTEM",
         "GET_TASK_STATE",
     })
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if "handle_reset_system" in cls.__dict__:
+            raise TypeError(
+                f"{cls.__name__} 不能覆盖 handle_reset_system：重置是系统级指令，"
+                "项目清理请写在 _shutdown_projects()"
+            )
 
     def __init__(self, robots: Dict[str, RobotController] = None):
         self.robots = robots or {}
@@ -333,26 +343,60 @@ class BaseCmdDispatcher:
         self.start_working_event.set()
         return {"success": True, "message": "已接收START_WORKING命令，程序开始工作"}
 
+    # 触发系统级中断后，给在途的设备调用留出发 cancel、退出的时间。
+    # 等不完也照样往下重置：重置的优先级高于任何在途任务。
+    _RESET_DRAIN_SECONDS = 3.0
+
+    def _shutdown_projects(self) -> None:
+        """子类在这里停掉项目自己的线程、清理项目事件。
+
+        它的返回值和异常都不会阻止重置：此时系统级中断已经触发，项目线程
+        手里的设备调用都已被打断，即使线程还没退出也不会再碰设备。
+        """
+
     def handle_reset_system(self, cmd_data: Dict) -> Dict:
         """
         处理 RESET_SYSTEM 命令：重置系统到初始休眠状态。
 
-        子类覆盖时请先清理项目特有事件，再调用 super().handle_reset_system(cmd_data)。
+        重置是系统级指令，优先级高于任何项目任务，不能被项目代码拦下或拖住。
+        子类不要覆盖本方法，项目相关的清理放进 _shutdown_projects()。
 
-        通用步骤：
-          1. 触发重置事件（通知 main.py）
-          2. 停止所有机器人的重连并断开连接
-          3. 清除 start_working_event
-          4. 重置任务状态机
-          5. 清空机器人字典
-          6. 重新加载配置文件（config_loader / battery_monitor / websocket_client）
+        步骤：
+          0. 触发系统级中断（infrastructure.system_interrupt）：在途的机器人
+             action / service、导航轮询、通用 HTTP、PLC 等待和流程引擎立刻退出，
+             action 会先向机器人发 cancel
+          1. 调 _shutdown_projects()；异常只记日志
+          2. 最多等 _RESET_DRAIN_SECONDS 让在途调用退出，等不完记下是哪些，继续
+          3. 触发重置事件（通知 main.py）
+          4. 停止所有机器人的重连并断开连接
+          5. 清除 start_working_event
+          6. 重置任务状态机
+          7. 清空机器人字典
+          8. 重新加载配置文件（config_loader / battery_monitor / websocket_client）
         """
         logger.info("命令处理器", "收到RESET_SYSTEM命令，开始重置系统...")
         try:
-            # 1. 触发重置事件
+            # 0. 系统级中断必须先于断开机器人：action 要趁连接还在把 cancel 发出去
+            system_interrupt.trigger("RESET_SYSTEM")
+
+            # 1. 项目清理
+            try:
+                self._shutdown_projects()
+            except Exception as e:  # noqa: BLE001 - 项目清理失败不能挡住重置
+                logger.exception_occurred("命令处理器", "重置时清理项目", e)
+
+            # 2. 等在途调用退出
+            leftovers = system_interrupt.wait_idle(self._RESET_DRAIN_SECONDS)
+            if leftovers:
+                logger.warning(
+                    "命令处理器",
+                    f"{self._RESET_DRAIN_SECONDS}s 内仍未退出的调用，不再等待，继续重置: {leftovers}",
+                )
+
+            # 3. 触发重置事件
             self.reset_system_event.set()
 
-            # 2. 停止所有机器人
+            # 4. 停止所有机器人
             robots_snapshot = list(self.robots.items())
             for robot_id, robot in robots_snapshot:
                 if robot:
@@ -363,19 +407,19 @@ class BaseCmdDispatcher:
                         pass
                     logger.info("命令处理器", f"已停止 {robot_id} 的重连并断开")
 
-            # 清除 start_working_event
+            # 5. 清除 start_working_event
             self.start_working_event.clear()
             set_system_activating(False)
 
-            # 4. 重置状态机
+            # 6. 重置状态机
             self.task_state_machine.reset()
 
-            # 5. 清空机器人字典
+            # 7. 清空机器人字典
             self.robots.clear()
             self.robot_a = None
             self.robot_b = None
 
-            # 6. 重新加载配置
+            # 8. 重新加载配置
             logger.info("命令处理器", "正在重新加载配置文件...")
             reload_config()
             display_config_info()

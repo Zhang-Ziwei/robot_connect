@@ -11,12 +11,42 @@ from urllib.parse import urlsplit
 import requests
 
 from core.flow_engine import FlowContext, FlowNode
+from infrastructure import system_interrupt
 from infrastructure.error_logger import get_error_logger
 
 logger = get_error_logger()
 _LOG = "HTTPNode"
 _MISSING = object()
 _METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+_INTERRUPT_POLL = 0.1
+
+
+def _request_unless_reset(description: str, *args, **kwargs):
+    """在后台线程里发请求，系统重置时立即放弃等待。
+
+    requests 发出后无法中途取消，设备端也没有取消接口。重置的优先级高于任何
+    在途任务，所以这里只能不等了：线程留在后台跑完，迟到的回传直接丢弃。
+    """
+    stop = system_interrupt.token()
+    box: Dict[str, Any] = {}
+    done = threading.Event()
+
+    def run():
+        try:
+            box["response"] = requests.request(*args, **kwargs)
+        except BaseException as exc:  # noqa: BLE001 - 交回调用线程原样抛出
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True, name="send_http").start()
+    with system_interrupt.busy(description):
+        while not done.wait(_INTERRUPT_POLL):
+            if stop.is_set():
+                raise system_interrupt.SystemInterrupted(description)
+    if "error" in box:
+        raise box["error"]
+    return box["response"]
 
 
 def _render_json(value: Any, ctx: FlowContext, name: str) -> Any:
@@ -57,6 +87,22 @@ def _lookup(body: Any, path: str) -> Any:
     return current
 
 
+def _brief(value: Any, limit: int = 240) -> str:
+    try:
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        text = str(value)
+    if len(text) > limit:
+        return text[:limit] + "…"
+    return text
+
+
+def _task_name(body: Any) -> str:
+    if isinstance(body, dict) and body.get("task") not in (None, ""):
+        return str(body.get("task"))
+    return ""
+
+
 def _same_json_value(actual: Any, expected: Any) -> bool:
     # Python 中 True == 1；完成布尔值必须避免这种隐式等价。
     if isinstance(actual, bool) or isinstance(expected, bool):
@@ -76,9 +122,13 @@ def build_http_handlers(
         if isinstance(result_var, str) and result_var.strip():
             ctx.set(result_var.strip(), None)
 
+        sent = ""
+
         def fail(message: str) -> bool:
+            detail = f"{sent}，{message}" if sent else message
             ctx.set("last_http_error", message)
-            logger.error(_LOG, f"节点 {node.id}: {message}")
+            ctx.set("last_http_log", detail)
+            logger.error(_LOG, f"节点 {node.id}: {detail}")
             return False
 
         if stopped is not None and stopped.is_set():
@@ -125,7 +175,9 @@ def build_http_handlers(
                     ctx.set(result_var, simulated)
                 ctx.set("last_http_status", 200)
                 ctx.set("last_http_success", True)
-                logger.info(_LOG, f"演练跳过 HTTP 请求: {node.id}")
+                summary = f"演练未发送 HTTP，模拟回传完成字段 {path}"
+                ctx.set("last_http_log", summary)
+                logger.info(_LOG, f"节点 {node.id}: {summary}")
                 return True
 
             url = params.get("url")
@@ -149,27 +201,44 @@ def build_http_handlers(
             if stopped is not None and stopped.is_set():
                 return fail("流程已停止")
 
-            response = requests.request(
-                method, url, headers=headers or None, json=body,
-                timeout=timeout, allow_redirects=False,
-            )
+            task = _task_name(body)
+            task_text = f" task={task}" if task else ""
+            sent = f"已发送 {method} {url}{task_text} body={_brief(body)}"
+            logger.info(_LOG, f"节点 {node.id}: {sent}")
+            try:
+                response = _request_unless_reset(
+                    f"HTTP {method} {url}{task_text}",
+                    method, url, headers=headers or None, json=body,
+                    timeout=timeout, allow_redirects=False,
+                )
+            except system_interrupt.SystemInterrupted:
+                return fail("系统重置，已放弃等待回传（设备端可能仍在执行这次动作）")
+            except requests.RequestException as exc:
+                return fail(f"未收到回传: {exc}")
             ctx.set("last_http_status", response.status_code)
+            reply = f"收到回传 HTTP {response.status_code}"
             if stopped is not None and stopped.is_set():
-                return fail("HTTP 返回前流程已停止，未确认动作完成")
+                return fail(f"{reply}，但流程已停止，未确认动作完成")
             if not 200 <= response.status_code < 300 or response.status_code == 202:
-                return fail(f"HTTP {response.status_code} 未确认动作完成")
+                return fail(f"{reply}，未确认动作完成")
             try:
                 response_body = response.json()
             except ValueError:
-                return fail("响应不是 JSON，无法确认动作完成")
+                return fail(f"{reply}，但响应不是 JSON，无法确认动作完成")
             if result_var:
                 ctx.set(result_var.strip(), response_body)
             actual = _lookup(response_body, success_field.strip())
+            reply_text = f"{reply} body={_brief(response_body)}"
             if actual is _MISSING:
-                return fail(f"响应缺少完成字段 {success_field}")
+                return fail(f"{reply_text}，缺少完成字段 {success_field}")
             if not _same_json_value(actual, success_value):
-                return fail(f"响应字段 {success_field} 未达到指定完成值")
+                return fail(
+                    f"{reply_text}，字段 {success_field}={_brief(actual, 80)} 未达到完成值 {_brief(success_value, 80)}"
+                )
+            summary = f"{sent}，{reply_text}，完成字段 {success_field.strip()}={_brief(actual, 80)}"
             ctx.set("last_http_success", True)
+            ctx.set("last_http_log", summary)
+            logger.info(_LOG, f"节点 {node.id}: {summary}")
             return True
         except (ValueError, TypeError, OverflowError, requests.RequestException) as exc:
             return fail(f"HTTP 请求或参数错误: {exc}")

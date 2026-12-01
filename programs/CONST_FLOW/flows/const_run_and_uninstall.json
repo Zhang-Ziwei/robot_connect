@@ -1,0 +1,202 @@
+{
+  "id": "const_run_and_uninstall",
+  "name": "检定并按结果拆表",
+  "description": "请求启动检定并等结束通知。泄漏就全部重装后再检定；正常结束就按合格/不合格拆表；其他结局等人工确认后重新请求检定。拆表或重装失败等人工复位后重做。",
+  "role": "subflow",
+  "enabled": false,
+  "start": "n_start",
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "n_start",
+      "type": "const_mqtt_start",
+      "label": "请求启动检定",
+      "params": {},
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "n_wait_end",
+      "type": "const_wait_end",
+      "label": "等待检定结束通知",
+      "params": {
+        "timeout": 0
+      },
+      "x": 40,
+      "y": 160
+    },
+    {
+      "id": "n_leak",
+      "type": "condition",
+      "label": "发生泄漏?",
+      "params": {
+        "var": "end_is_leak",
+        "op": "truthy",
+        "value": ""
+      },
+      "x": 40,
+      "y": 280
+    },
+    {
+      "id": "n_normal",
+      "type": "condition",
+      "label": "正常结束?",
+      "params": {
+        "var": "end_is_normal",
+        "op": "truthy",
+        "value": ""
+      },
+      "x": 520,
+      "y": 400
+    },
+    {
+      "id": "n_reinstall",
+      "type": "sub_flow",
+      "label": "全部工位重装",
+      "params": {
+        "flow": "const_reinstall_all"
+      },
+      "x": 40,
+      "y": 400
+    },
+    {
+      "id": "wait_reset_n_reinstall",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
+      "params": {
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
+      },
+      "x": 280,
+      "y": 400
+    },
+    {
+      "id": "n_pending",
+      "type": "const_wait_calsys",
+      "label": "等待人工确认结束",
+      "params": {
+        "want": "pending_clear",
+        "timeout": 0
+      },
+      "x": 1000,
+      "y": 520
+    },
+    {
+      "id": "n_uninst",
+      "type": "sub_flow",
+      "label": "按合格/不合格拆表",
+      "params": {
+        "flow": "const_uninstall_all"
+      },
+      "x": 520,
+      "y": 520
+    },
+    {
+      "id": "wait_reset_n_uninst",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
+      "params": {
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
+      },
+      "x": 760,
+      "y": 520
+    }
+  ],
+  "edges": [
+    {
+      "id": "e26",
+      "source": "n_start",
+      "target": "n_wait_end",
+      "when": "success"
+    },
+    {
+      "id": "e26b",
+      "source": "n_start",
+      "target": "n_pending",
+      "when": "failure"
+    },
+    {
+      "id": "e27",
+      "source": "n_wait_end",
+      "target": "n_leak",
+      "when": "success"
+    },
+    {
+      "id": "e27b",
+      "source": "n_wait_end",
+      "target": "n_start",
+      "when": "failure"
+    },
+    {
+      "id": "e28",
+      "source": "n_leak",
+      "target": "n_reinstall",
+      "when": "true"
+    },
+    {
+      "id": "e29",
+      "source": "n_leak",
+      "target": "n_normal",
+      "when": "false"
+    },
+    {
+      "id": "e30",
+      "source": "n_reinstall",
+      "target": "n_start",
+      "when": "success"
+    },
+    {
+      "id": "e30b",
+      "source": "n_reinstall",
+      "target": "wait_reset_n_reinstall",
+      "when": "failure"
+    },
+    {
+      "id": "e31",
+      "source": "n_normal",
+      "target": "n_uninst",
+      "when": "true"
+    },
+    {
+      "id": "e32",
+      "source": "n_normal",
+      "target": "n_pending",
+      "when": "false"
+    },
+    {
+      "id": "e33",
+      "source": "n_pending",
+      "target": "n_start",
+      "when": "success"
+    },
+    {
+      "id": "e33b",
+      "source": "n_pending",
+      "target": "n_pending",
+      "when": "failure"
+    },
+    {
+      "id": "e34b",
+      "source": "n_uninst",
+      "target": "wait_reset_n_uninst",
+      "when": "failure"
+    },
+    {
+      "id": "e_wait_uninst",
+      "source": "wait_reset_n_uninst",
+      "target": "n_uninst",
+      "when": "success"
+    },
+    {
+      "id": "e_wait_reinstall",
+      "source": "wait_reset_n_reinstall",
+      "target": "n_reinstall",
+      "when": "success"
+    }
+  ]
+}

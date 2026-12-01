@@ -31,8 +31,10 @@
     flowId: null,
     nodeTypes: {},            // { type: {label, category, fields, outputs} }
     graph: { nodes: [], edges: [] },
-    selectedNodeId: null,
-    selectedEdgeId: null,     // 选中的连线（与 selectedNodeId 互斥，同一时刻只选一个）
+    selectedNodeId: null,     // 只选中一个功能块时，属性面板编辑这一块
+    selectedNodeIds: [],      // 框选时的功能块；只有一块时与 selectedNodeId 相同
+    selectedEdgeId: null,     // 点中的一条连线（和功能块选中互斥）
+    selectedEdgeIds: [],      // 框选时，两端都在框内的连线
     nextIdCounter: 1,
     dirty: false,             // 画布有未保存修改（切换流程/关页面前据此拦截）
     exclusiveEnabled: true,   // 本项目是否只允许一份流程激活（WRC/CONST）
@@ -56,6 +58,7 @@
   // 避免每次刷新颜色乱跳。
   var CATEGORY_COLORS = {
     "控制流": "#4c8dff",
+    "数据": "#4ec5c1",
     "机器人动作": "#35c471",
     "流程辅助": "#c07cf0",
     "状态记录": "#f2c14e",
@@ -82,6 +85,8 @@
   var dragState = null;       // 拖动节点时的临时状态
   var connectState = null;    // 拉线时的临时状态
   var panState = null;        // 拖动画布空白处平移视图
+  var marqueeState = null;    // 空白处拖出的框选矩形（图坐标）
+  var marqueeClickBlock = 0;  // 框选松手后的一小段时间里，忽略落在连线上的 click
 
   function $(sel) { return document.querySelector(sel); }
   function $all(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
@@ -192,7 +197,15 @@
   function applyGraphSnapshot(snap) {
     undoSuspended = true;
     state.graph = cloneGraph(snap);
-    if (!graphContainsId(state.selectedNodeId, "node")) state.selectedNodeId = null;
+    state.selectedNodeIds = (state.selectedNodeIds || []).filter(function (id) {
+      return graphContainsId(id, "node");
+    });
+    state.selectedEdgeIds = (state.selectedEdgeIds || []).filter(function (id) {
+      return graphContainsId(id, "edge");
+    });
+    if (state.selectedNodeIds.length > 1) state.selectedNodeId = null;
+    else if (state.selectedNodeIds.length === 1) state.selectedNodeId = state.selectedNodeIds[0];
+    else if (!graphContainsId(state.selectedNodeId, "node")) state.selectedNodeId = null;
     if (!graphContainsId(state.selectedEdgeId, "edge")) state.selectedEdgeId = null;
     renderCanvas();
     renderInspector();
@@ -231,6 +244,18 @@
     if (!el) return false;
     var tag = (el.tagName || "").toLowerCase();
     if (tag === "textarea" || tag === "select") return true;
+    if (tag === "input") {
+      var t = (el.type || "text").toLowerCase();
+      return t !== "button" && t !== "checkbox" && t !== "radio" && t !== "submit";
+    }
+    return !!el.isContentEditable;
+  }
+
+  // 项目/流程下拉框焦点还在时，Ctrl+C 不是在复制下拉文字。那种情况仍交给画布复制。
+  function isTypingTarget(el) {
+    if (!el) return false;
+    var tag = (el.tagName || "").toLowerCase();
+    if (tag === "textarea") return true;
     if (tag === "input") {
       var t = (el.type || "text").toLowerCase();
       return t !== "button" && t !== "checkbox" && t !== "radio" && t !== "submit";
@@ -693,6 +718,7 @@
 
   function selectProject(project) {
     state.project = project;
+    state.graphsById = {};
     var projectSel = $("#sel-project");
     if (projectSel && projectSel.value !== project) projectSel.value = project;
     // 开发者只被授权部分项目，换到未授权的项目时保存等按钮要置灰
@@ -725,6 +751,7 @@
       if (!startId && entries.length) startId = entries[0].id;
       if (startId) loadFlow(startId);
       else newEmptyGraph();
+      refreshOtherGraphs();
       updateUnsavedUi();
       maybeAutoStartTour();
     }).catch(function (e) {
@@ -742,14 +769,14 @@
       state.flowId = flowId;
       state.graph = normalizeGraph(res.graph);
       state.enabledById[flowId] = !!state.graph.enabled;
-      state.selectedNodeId = null;
-      state.selectedEdgeId = null;
+      forgetSelection();
       resetUndo();
       $("#sel-flow").value = flowId;
       markClean();
       renderCanvas();
       renderInspector();
       log("已加载流程 '" + flowId + "'（" + state.graph.nodes.length + " 个节点）", "info");
+      refreshOtherGraphs();
     });
   }
 
@@ -789,7 +816,59 @@
       };
     });
     materializeParallelOnGraph(normalized);
+    ensureLayout(normalized);
     return normalized;
+  }
+
+  // 流向存在图的 layout.direction 里（TB=上→下，LR=左→右），引擎不读它。
+  // 旧图没有这个字段：加载时判断一次并留在内存里，下次保存一起写进去。只判断
+  // 一次，否则拖几块节点方向就可能来回跳。
+  // 按连线条数投票（每条看主要是横还是竖），不按位移累加：几条横向长跳会压过
+  // 十几条竖向短连接，把一张竖着摆的图判成左→右。平票取上→下。
+  function detectDirection(graph) {
+    var byId = {};
+    (graph.nodes || []).forEach(function (n) { byId[n.id] = n; });
+    var horizontal = 0, vertical = 0;
+    (graph.edges || []).forEach(function (e) {
+      var a = byId[e.source], b = byId[e.target];
+      if (!a || !b) return;
+      var dx = Math.abs((b.x || 0) - (a.x || 0));
+      var dy = Math.abs((b.y || 0) - (a.y || 0));
+      if (dx > dy) horizontal += 1;
+      else if (dy > dx) vertical += 1;
+    });
+    return horizontal > vertical ? "LR" : "TB";
+  }
+
+  function ensureLayout(graph) {
+    if (!graph.layout || typeof graph.layout !== "object") graph.layout = {};
+    if (graph.layout.direction !== "TB" && graph.layout.direction !== "LR") {
+      graph.layout.direction = detectDirection(graph);
+    }
+  }
+
+  function flowDirection() {
+    return state.graph.layout && state.graph.layout.direction === "LR" ? "LR" : "TB";
+  }
+
+  function toggleDirection() {
+    captureUndo();
+    var next = flowDirection() === "TB" ? "LR" : "TB";
+    state.graph.layout = Object.assign({}, state.graph.layout || {}, { direction: next });
+    markDirty();
+    renderCanvas();
+    setStatus(next === "TB"
+      ? "流向改为上→下：入口在块的上边，出口在下边。功能块位置没动，需要的话自己重新排一下，Ctrl+Z 可撤销"
+      : "流向改为左→右：入口在块的左边，出口在右边。功能块位置没动，需要的话自己重新排一下，Ctrl+Z 可撤销");
+  }
+
+  function updateDirectionButton() {
+    var btn = $("#btn-direction");
+    if (!btn) return;
+    var tb = flowDirection() === "TB";
+    btn.textContent = tb ? "↓ 上→下" : "→ 左→右";
+    btn.title = (tb ? "当前流向：上→下（上边进、下边出）" : "当前流向：左→右（左边进、右边出）") +
+      "。点击切换，只改端口和连线的走向，不移动功能块；保存后随流程一起记下。";
   }
 
   function materializeParallelOnGraph(graph) {
@@ -833,8 +912,8 @@
 
   function newEmptyGraph() {
     state.flowId = null;
-    state.graph = { start: null, enabled: false, nodes: [], edges: [] };
-    state.selectedNodeId = null;
+    state.graph = { start: null, enabled: false, layout: { direction: "TB" }, nodes: [], edges: [] };
+    forgetSelection();
     resetUndo();
     renderCanvas();
     renderInspector();
@@ -849,9 +928,9 @@
       $("#sel-flow").appendChild(opt);
       $("#sel-flow").value = name;
       state.flowId = name;
-      state.graph = { start: null, enabled: !state.exclusiveEnabled, nodes: [], edges: [] };
-      state.selectedNodeId = null;
-      state.selectedEdgeId = null;
+      state.graph = { start: null, enabled: !state.exclusiveEnabled, layout: { direction: "TB" },
+                      nodes: [], edges: [] };
+      forgetSelection();
       state.enabledById[name] = !state.exclusiveEnabled;
       resetUndo();
       renderCanvas();
@@ -946,7 +1025,14 @@
           var schema = state.nodeTypes[type];
           var item = document.createElement("div");
           item.className = "palette-item";
-          item.textContent = schema.label || type;
+          var nameEl = document.createElement("span");
+          nameEl.className = "item-label";
+          nameEl.textContent = schema.label || type;
+          var typeEl = document.createElement("span");
+          typeEl.className = "type-name";
+          typeEl.textContent = type;
+          item.appendChild(nameEl);
+          item.appendChild(typeEl);
           item.title = (schema.label || type) + "（" + type + "）" +
                        (schema.scope === "project"
                          ? "\n仅 " + (schema.project || "本项目") + " 可用"
@@ -1013,6 +1099,11 @@
       maxX = Math.max(maxX, (n.x || 0) + box.w);
       maxY = Math.max(maxY, (n.y || 0) + box.h);
     });
+    // 外侧的回流通道也算进来，否则「适应」后最右边那几条线在视野外
+    if (state.routeExtent) {
+      maxX = Math.max(maxX, state.routeExtent.x + 10);
+      maxY = Math.max(maxY, state.routeExtent.y + 10);
+    }
     var pad = 40;
     var z = Math.min(
       (wrapper.clientWidth - pad) / Math.max(maxX, 1),
@@ -1038,6 +1129,86 @@
     }
   }
 
+  function edgeIdFromTarget(el) {
+    if (!el || !el.closest) return null;
+    var path = el.closest("#edge-layer path");
+    return path ? path.getAttribute("data-edge-id") : null;
+  }
+
+  function clientToGraph(e) {
+    var wrapper = $("#canvas-wrapper");
+    var rect = wrapper.getBoundingClientRect();
+    var zoom = state.zoom || 1;
+    return {
+      x: (e.clientX - rect.left + wrapper.scrollLeft) / zoom,
+      y: (e.clientY - rect.top + wrapper.scrollTop) / zoom,
+    };
+  }
+
+  function updateMarqueeEl() {
+    var layer = $("#node-layer");
+    if (!layer || !marqueeState) return;
+    var el = document.getElementById("select-rect");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "select-rect";
+      layer.appendChild(el);
+    }
+    var x = Math.min(marqueeState.x0, marqueeState.x1);
+    var y = Math.min(marqueeState.y0, marqueeState.y1);
+    el.style.left = x + "px";
+    el.style.top = y + "px";
+    el.style.width = Math.abs(marqueeState.x1 - marqueeState.x0) + "px";
+    el.style.height = Math.abs(marqueeState.y1 - marqueeState.y0) + "px";
+  }
+
+  function boxesOverlap(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  // 空白处拖出矩形：碰到的功能块一起选中。连线只在两端都在框里时选中，
+  // 这样复制不会带上指向框外旧块的线。
+  function finishMarquee() {
+    if (!marqueeState) return;
+    var m = marqueeState;
+    marqueeState = null;
+    var el = document.getElementById("select-rect");
+    if (el) el.remove();
+    if (!m.moved) {
+      // 按在连线上没拖开：仍是点选这条线。按在空白处没拖开：取消选择。
+      if (m.edgeId) selectEdge(m.edgeId);
+      else clearSelection();
+      return;
+    }
+    // 松手时指针往往还压在某条连线上，紧接着的 click 会把刚框好的一组换成那一条线。
+    marqueeClickBlock = Date.now() + 400;
+    var box = {
+      x: Math.min(m.x0, m.x1),
+      y: Math.min(m.y0, m.y1),
+      w: Math.abs(m.x1 - m.x0),
+      h: Math.abs(m.y1 - m.y0),
+    };
+    var nodeIds = [];
+    (state.graph.nodes || []).forEach(function (n) {
+      var nb = nodeBox(n.id);
+      if (nb && boxesOverlap(nb, box)) nodeIds.push(n.id);
+    });
+    if (!nodeIds.length) {
+      clearSelection();
+      setStatus("框内没有功能块");
+      return;
+    }
+    var set = {};
+    nodeIds.forEach(function (id) { set[id] = true; });
+    var edgeIds = [];
+    (state.graph.edges || []).forEach(function (e) {
+      if (set[e.source] && set[e.target]) edgeIds.push(e.id);
+    });
+    selectGroup(nodeIds, edgeIds);
+    setStatus("已框选 " + nodeIds.length + " 个功能块、" + edgeIds.length +
+      " 条连线。拖其中一块可整组移动，Ctrl+C 复制，Ctrl+V 粘贴");
+  }
+
   function bindViewEvents() {
     var wrapper = $("#canvas-wrapper");
     wrapper.style.setProperty("--zoom", state.zoom);
@@ -1045,13 +1216,31 @@
     $("#btn-zoom-in").addEventListener("click", function () { applyZoom(state.zoom * 1.2); });
     $("#btn-zoom-out").addEventListener("click", function () { applyZoom(state.zoom / 1.2); });
     $("#btn-zoom-fit").addEventListener("click", zoomToFit);
+    $("#btn-direction").addEventListener("click", toggleDirection);
 
     // 画布拖放必须绑一次。renderPalette 在换项目/改点位时会反复调用，
     // 若把 drop 写在那里，每刷新一次就多一个监听，拖一块会叠出好几块。
     wrapper.addEventListener("mousedown", function (e) {
-      if (e.target === wrapper || e.target.id === "node-layer" || e.target.id === "edge-layer") {
-        clearSelection();
+      if (e.button !== 0 || connectState) return;
+      if (e.target.closest && e.target.closest(".flow-node")) return;
+      var edgeId = edgeIdFromTarget(e.target);
+      var onBlank = e.target === wrapper || e.target.id === "node-layer" ||
+        e.target.id === "edge-layer" || e.target.id === "edge-highlight" ||
+        e.target.id === "canvas-sizer";
+      if (!onBlank && !edgeId) return;
+      var p = clientToGraph(e);
+      var active = document.activeElement;
+      if (active && active.blur) {
+        var tag = (active.tagName || "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select" || active.isContentEditable) {
+          active.blur();
+        }
       }
+      marqueeState = {
+        x0: p.x, y0: p.y, x1: p.x, y1: p.y, moved: false,
+        sx: e.clientX, sy: e.clientY, edgeId: edgeId,
+      };
+      e.preventDefault();
     });
     wrapper.addEventListener("dragover", function (e) { e.preventDefault(); });
     wrapper.addEventListener("drop", function (e) {
@@ -1061,7 +1250,7 @@
       var rect = wrapper.getBoundingClientRect();
       var x = (e.clientX - rect.left + wrapper.scrollLeft) / state.zoom;
       var y = (e.clientY - rect.top + wrapper.scrollTop) / state.zoom;
-      addNode(type, x, y);
+      addNode(type, e.altKey ? x : snapToGrid(x), e.altKey ? y : snapToGrid(y));
     });
 
     // Ctrl/⌘ + 滚轮缩放；不按修饰键时保持正常滚动
@@ -1106,11 +1295,44 @@
     return null;
   }
 
+  function renameNodeId(node, raw) {
+    var prev = node.id;
+    var next = String(raw == null ? "" : raw).trim();
+    if (next === prev) return;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(next)) {
+      setStatus("id 只能用字母、数字和下划线，且不能以数字开头");
+      return;
+    }
+    if (findNode(next)) {
+      setStatus("已有同名 id：" + next);
+      return;
+    }
+    captureUndo();
+    node.id = next;
+    if (state.graph.start === prev) state.graph.start = next;
+    (state.graph.edges || []).forEach(function (e) {
+      if (e.source === prev) e.source = next;
+      if (e.target === prev) e.target = next;
+    });
+    if (state.selectedNodeId === prev) state.selectedNodeId = next;
+    state.selectedNodeIds = (state.selectedNodeIds || []).map(function (id) {
+      return id === prev ? next : id;
+    });
+    syncParallelBranches();
+    markDirty();
+    renderCanvas();
+  }
+
   function deleteNode(id) {
     captureUndo();
     state.graph.nodes = state.graph.nodes.filter(function (n) { return n.id !== id; });
     state.graph.edges = state.graph.edges.filter(function (e) { return e.source !== id && e.target !== id; });
     if (state.graph.start === id) state.graph.start = state.graph.nodes.length ? state.graph.nodes[0].id : null;
+    state.selectedNodeIds = (state.selectedNodeIds || []).filter(function (nid) { return nid !== id; });
+    state.selectedEdgeIds = (state.selectedEdgeIds || []).filter(function (eid) {
+      var edge = findEdge(eid);
+      return edge && edge.source !== id && edge.target !== id;
+    });
     if (state.selectedNodeId === id) state.selectedNodeId = null;
     syncParallelBranches();
     markDirty();
@@ -1121,60 +1343,192 @@
   // ── 复制 / 粘贴功能块（Ctrl+C、Ctrl+V、Ctrl+D）──────────────────────────
   // 剪贴板是模块内变量，不走系统剪贴板：参数里常有多行 JSON，经系统剪贴板要处理
   // 读写权限和解析失败，而画布内复制本来也不需要跨标签页。
-  var nodeClipboard = null;
-  var pasteSerial = 0;          // 连续粘贴同一块时逐次错开，不叠在一起
+  // 只选中一块时只复制这一块，连线不带走。框选多块时，两端都在框里的连线一起复制，
+  // 粘贴时换成新的节点 id，支路条件（branch）保留。
+  var nodeClipboard = null;     // { nodes: [...], edges: [...] }
+  var pasteSerial = 0;          // 连续粘贴同一份时逐次错开，不叠在一起
   var PASTE_OFFSET = 32;
 
-  function selectedNodeOr(hint) {
-    var node = state.selectedNodeId ? findNode(state.selectedNodeId) : null;
-    if (!node) setStatus(hint);
-    return node;
+  function selectionNodeIds() {
+    var ids = [];
+    (state.selectedNodeIds || []).forEach(function (id) {
+      if (findNode(id) && ids.indexOf(id) < 0) ids.push(id);
+    });
+    if (!ids.length && state.selectedNodeId && findNode(state.selectedNodeId)) {
+      ids.push(state.selectedNodeId);
+    }
+    return ids;
   }
 
-  function insertNodeCopy(src, dx, dy) {
-    var id = src.type + "_" + (state.nextIdCounter++);
-    while (findNode(id)) { id = src.type + "_" + (state.nextIdCounter++); }
+  function allocNodeId(type) {
+    var id = type + "_" + (state.nextIdCounter++);
+    while (findNode(id)) id = type + "_" + (state.nextIdCounter++);
+    return id;
+  }
+
+  function allocEdgeId() {
+    var id = "e_" + (state.nextIdCounter++);
+    while (findEdge(id)) id = "e_" + (state.nextIdCounter++);
+    return id;
+  }
+
+  function buildSelectionClipboard() {
+    var ids = selectionNodeIds();
+    if (!ids.length) return null;
+    var set = {};
+    ids.forEach(function (id) { set[id] = true; });
+    var nodes = [];
+    ids.forEach(function (id) {
+      var n = findNode(id);
+      if (n) nodes.push(JSON.parse(JSON.stringify(n)));
+    });
+    if (!nodes.length) return null;
+    var edges = [];
+    // 只复制一块时不带走连线，和原来的单块复制一致。
+    if (nodes.length > 1) {
+      (state.graph.edges || []).forEach(function (e) {
+        if (set[e.source] && set[e.target]) edges.push(JSON.parse(JSON.stringify(e)));
+      });
+    }
+    return { nodes: nodes, edges: edges };
+  }
+
+  function parallelBranchesKept(params, idMap, single) {
+    if (!params) return;
+    if (single) {
+      delete params.branches;
+      return;
+    }
+    var branches = params.branches;
+    if (typeof branches === "string") {
+      try { branches = JSON.parse(branches); } catch (err) { branches = []; }
+    }
+    if (!Array.isArray(branches)) branches = [];
+    var kept = [];
+    branches.forEach(function (tid) {
+      if (idMap[tid] && kept.indexOf(idMap[tid]) < 0) kept.push(idMap[tid]);
+    });
+    params.branches = kept;
+  }
+
+  function insertClipboard(pack, dx, dy) {
+    if (!pack || !pack.nodes || !pack.nodes.length) return;
     captureUndo();
-    var copy = JSON.parse(JSON.stringify(src));
-    copy.id = id;
-    copy.x = (Number(src.x) || 0) + dx;
-    copy.y = (Number(src.y) || 0) + dy;
-    // 并行块的支路记在 params.branches 里，而 materializeParallelOnGraph 会按它
-    // 补出边。副本要是带着原块的 branches，就会被补出一批指向原支路的边，两个
-    // 并行块同时带起同一批支路。副本一律当空并行块，支路由使用者自己连。
-    if (copy.type === "parallel" && copy.params) delete copy.params.branches;
-    state.graph.nodes.push(copy);
-    if (!state.graph.start) state.graph.start = id;
+    var single = pack.nodes.length === 1;
+    var idMap = {};
+    pack.nodes.forEach(function (src) {
+      idMap[src.id] = allocNodeId(src.type || "node");
+    });
+    var newIds = [];
+    pack.nodes.forEach(function (src) {
+      var copy = JSON.parse(JSON.stringify(src));
+      copy.id = idMap[src.id];
+      copy.x = (Number(src.x) || 0) + dx;
+      copy.y = (Number(src.y) || 0) + dy;
+      if (copy.type === "parallel") {
+        copy.params = copy.params || {};
+        parallelBranchesKept(copy.params, idMap, single);
+      }
+      state.graph.nodes.push(copy);
+      newIds.push(copy.id);
+    });
+    var newEdgeIds = [];
+    (pack.edges || []).forEach(function (e) {
+      if (!idMap[e.source] || !idMap[e.target]) return;
+      var edge = {
+        id: allocEdgeId(),
+        source: idMap[e.source],
+        target: idMap[e.target],
+      };
+      if (e.branch) edge.branch = e.branch;
+      state.graph.edges.push(edge);
+      newEdgeIds.push(edge.id);
+    });
+    if (!state.graph.start && newIds.length) state.graph.start = newIds[0];
     syncParallelBranches();
+    if (!single) {
+      var idSet = {};
+      newIds.forEach(function (id) { idSet[id] = true; });
+      newEdgeIds = [];
+      (state.graph.edges || []).forEach(function (e) {
+        if (idSet[e.source] && idSet[e.target]) newEdgeIds.push(e.id);
+      });
+    }
     markDirty();
     renderCanvas();
-    selectNode(id);
-    setStatus("已粘贴「" + (copy.label || id) + "」。连线需要自己拉，参数已带过来");
-    return copy;
+    selectGroup(newIds, newEdgeIds);
+    if (single) {
+      var one = findNode(newIds[0]);
+      setStatus("已粘贴「" + ((one && one.label) || newIds[0]) + "」。连线需要自己拉，参数已带过来");
+    } else {
+      setStatus("已粘贴 " + newIds.length + " 个功能块和 " + newEdgeIds.length + " 条连线。拖其中一块可整组移动");
+    }
   }
 
   function copySelectedNode() {
-    var node = selectedNodeOr("先点中一个功能块，再按 Ctrl+C 复制");
-    if (!node) return;
-    nodeClipboard = JSON.parse(JSON.stringify(node));
+    var pack = buildSelectionClipboard();
+    if (!pack) {
+      setStatus("先点中功能块，或在空白处拖出矩形框选，再按 Ctrl+C");
+      return;
+    }
+    nodeClipboard = pack;
     pasteSerial = 0;
-    setStatus("已复制「" + (node.label || node.id) + "」，按 Ctrl+V 粘贴");
+    if (pack.nodes.length === 1) {
+      var node = pack.nodes[0];
+      setStatus("已复制「" + (node.label || node.id) + "」，按 Ctrl+V 粘贴");
+    } else {
+      setStatus("已复制 " + pack.nodes.length + " 个功能块和 " + pack.edges.length + " 条连线，按 Ctrl+V 粘贴");
+    }
   }
 
   function pasteNode() {
-    if (!nodeClipboard) {
-      setStatus("剪贴板是空的：先点中功能块按 Ctrl+C");
+    var pack = nodeClipboard;
+    if (pack && !pack.nodes && pack.type) pack = { nodes: [pack], edges: [] };
+    if (!pack || !pack.nodes || !pack.nodes.length) {
+      setStatus("剪贴板是空的：先点中功能块或框选，再按 Ctrl+C");
       return;
     }
     pasteSerial += 1;
     var d = PASTE_OFFSET * pasteSerial;
-    insertNodeCopy(nodeClipboard, d, d);
+    insertClipboard(pack, d, d);
   }
 
   function duplicateSelectedNode() {
-    var node = selectedNodeOr("先点中一个功能块，再按 Ctrl+D 原地再生一个");
-    if (!node) return;
-    insertNodeCopy(node, PASTE_OFFSET, PASTE_OFFSET);
+    var pack = buildSelectionClipboard();
+    if (!pack) {
+      setStatus("先点中功能块，或在空白处拖出矩形框选，再按 Ctrl+D");
+      return;
+    }
+    insertClipboard(pack, PASTE_OFFSET, PASTE_OFFSET);
+  }
+
+  function deleteSelected() {
+    if (state.selectedEdgeId && !selectionNodeIds().length) {
+      deleteEdge(state.selectedEdgeId);
+      return;
+    }
+    var ids = selectionNodeIds();
+    if (!ids.length) return;
+    if (ids.length === 1) {
+      deleteNode(ids[0]);
+      return;
+    }
+    captureUndo();
+    var set = {};
+    ids.forEach(function (id) { set[id] = true; });
+    state.graph.nodes = state.graph.nodes.filter(function (n) { return !set[n.id]; });
+    state.graph.edges = state.graph.edges.filter(function (e) {
+      return !set[e.source] && !set[e.target];
+    });
+    if (set[state.graph.start]) {
+      state.graph.start = state.graph.nodes.length ? state.graph.nodes[0].id : null;
+    }
+    forgetSelection();
+    syncParallelBranches();
+    markDirty();
+    renderCanvas();
+    renderInspector();
+    setStatus("已删除 " + ids.length + " 个功能块");
   }
 
   // ── 5. 画布渲染 ──────────────────────────────────────────────────────────
@@ -1183,6 +1537,12 @@
   // 节点层 overflow 可见所以块还在，但 SVG 连线会被裁掉——看起来像「线消失了」。
   // 按节点包围盒把画布撑开，两边留空方便继续往外拖。
   var CANVAS_MIN_W = 3000, CANVAS_MIN_H = 2000, CANVAS_PAD = 480;
+  // 吸附网格。画布背景的网格点用同一个间距（style.css 的 --grid），改一处要改两处。
+  var GRID = 20;
+
+  function snapToGrid(v) {
+    return Math.round((Number(v) || 0) / GRID) * GRID;
+  }
 
   function syncCanvasSize() {
     var maxX = CANVAS_MIN_W, maxY = CANVAS_MIN_H;
@@ -1190,6 +1550,10 @@
       maxX = Math.max(maxX, (n.x || 0) + 240 + CANVAS_PAD);
       maxY = Math.max(maxY, (n.y || 0) + 140 + CANVAS_PAD);
     });
+    if (state.routeExtent) {
+      maxX = Math.max(maxX, state.routeExtent.x + CANVAS_PAD);
+      maxY = Math.max(maxY, state.routeExtent.y + CANVAS_PAD);
+    }
     var wrapper = $("#canvas-wrapper");
     if (!wrapper) return;
     wrapper.style.setProperty("--canvas-w", maxX + "px");
@@ -1199,14 +1563,28 @@
       svg.setAttribute("width", String(maxX));
       svg.setAttribute("height", String(maxY));
     }
+    var highlight = $("#edge-highlight");
+    if (highlight) {
+      highlight.setAttribute("width", String(maxX));
+      highlight.setAttribute("height", String(maxY));
+    }
   }
 
   function renderCanvas() {
     var nodeLayer = $("#node-layer");
     nodeLayer.innerHTML = "";
+    var wrapper = $("#canvas-wrapper");
+    if (wrapper) {
+      wrapper.classList.toggle("dir-tb", flowDirection() === "TB");
+      wrapper.classList.toggle("dir-lr", flowDirection() === "LR");
+    }
+    updateDirectionButton();
 
+    var neighbors = focusNeighbors();
     state.graph.nodes.forEach(function (node) {
-      nodeLayer.appendChild(renderNodeEl(node));
+      var el = renderNodeEl(node);
+      if (neighbors[node.id]) el.classList.add("node-neighbor");
+      nodeLayer.appendChild(el);
     });
 
     syncCanvasSize();
@@ -1220,7 +1598,7 @@
   function renderNodeEl(node) {
     var schema = nodeSchema(node);
     var el = document.createElement("div");
-    el.className = "flow-node" + (node.id === state.selectedNodeId ? " selected" : "");
+    el.className = "flow-node" + (isNodeSelected(node.id) ? " selected" : "");
     if (node._runStatus) el.className += " status-" + node._runStatus;
     el.style.left = node.x + "px";
     el.style.top = node.y + "px";
@@ -1246,7 +1624,9 @@
     });
     el.appendChild(inPort);
 
-    var outputs = schema.outputs && schema.outputs.length ? schema.outputs : ["out"];
+    // 显式给空数组表示终点（如「流程失败」），不画出口，也就拉不出线；
+    // 没写 outputs 的旧 schema 仍给一个默认出口。
+    var outputs = Array.isArray(schema.outputs) ? schema.outputs : ["out"];
     if (node.type === "parallel") outputs = ["default"];
     outputs.forEach(function (branch, idx) {
       var outPort = document.createElement("div");
@@ -1255,8 +1635,11 @@
       else if (branch === "true" || branch === "success") branchClass = "branch-true";
       else if (branch === "false" || branch === "failure") branchClass = "branch-false";
       outPort.className = "node-port port-out " + branchClass;
+      // 上→下时出口沿底边排开，左→右时沿右边排开；位置与 portRatio 一致，连线才能接上
+      var ratio = (portRatio(idx, outputs.length) * 100) + "%";
+      if (flowDirection() === "TB") outPort.style.left = ratio;
+      else outPort.style.top = ratio;
       if (outputs.length > 1) {
-        outPort.style.top = (((idx + 0.5) / outputs.length) * 100) + "%";
         var lab = document.createElement("span");
         lab.className = "port-label";
         lab.textContent = branch;
@@ -1271,15 +1654,32 @@
     });
 
     el.addEventListener("mousedown", function (e) {
-      if (e.target.classList.contains("node-port")) return;
-      selectNode(node.id);
+      if (e.target.classList && e.target.classList.contains("node-port")) return;
+      e.stopPropagation();
+      // 已经框选了多块时，按住其中一块拖动，整组一起移动，连线跟着走。
+      // 单击不拆组，否则刚框好就去点一下，Ctrl+C 就只剩这一块、连线也不带了。
+      var group = selectionNodeIds();
+      var movingGroup = group.length > 1 && group.indexOf(node.id) >= 0;
+      if (!movingGroup) selectNode(node.id);
+      var origins = [];
+      (movingGroup ? group : [node.id]).forEach(function (id) {
+        var n = findNode(id);
+        if (!n) return;
+        origins.push({ id: id, x: Number(n.x) || 0, y: Number(n.y) || 0 });
+      });
       dragState = {
         id: node.id,
         startX: e.clientX, startY: e.clientY,
-        origX: node.x, origY: node.y,
+        origins: origins,
+        keepGroup: movingGroup,
         moved: false,
       };
       e.preventDefault();
+    });
+    el.addEventListener("dblclick", function (e) {
+      if (e.target.classList && e.target.classList.contains("node-port")) return;
+      e.stopPropagation();
+      selectNode(node.id);
     });
 
     return el;
@@ -1322,13 +1722,69 @@
     var svg = $("#edge-layer");
     svg.innerHTML = "";
     svg.appendChild(edgeArrowDefs());
+    var ctx = routeContext();
+    var focus = focusNodeSet();
+    svg.classList.toggle("has-focus", !!focus);
     state.graph.edges.forEach(function (edge) {
-      var path = edgePathEl(edge);
+      var path = edgePathEl(edge, ctx, focus);
       if (path) svg.appendChild(path);
     });
     parallelBranchLinks().forEach(function (link) {
-      var path = parallelPathEl(link);
+      var path = edgePathEl(link, ctx, focus);
       if (path) svg.appendChild(path);
+    });
+    // 回流通道可能伸到节点包围盒之外，画布要跟着撑开，否则那段线被 SVG 裁掉
+    var changed = !state.routeExtent ||
+      ctx.extent.x !== state.routeExtent.x || ctx.extent.y !== state.routeExtent.y;
+    state.routeExtent = ctx.extent;
+    if (changed) syncCanvasSize();
+    renderSelectedEdgeOverlay();
+  }
+
+  // 选中功能块时，只突出和它们相连的线，其余变淡。选中的是连线时不做。
+  function focusNodeSet() {
+    if (state.selectedEdgeId) return null;
+    var ids = selectionNodeIds();
+    if (!ids.length) return null;
+    var set = {};
+    ids.forEach(function (id) { set[id] = true; });
+    return set;
+  }
+
+  function focusNeighbors() {
+    var focus = focusNodeSet();
+    var out = {};
+    if (!focus) return out;
+    (state.graph.edges || []).forEach(function (e) {
+      if (focus[e.source] && !focus[e.target]) out[e.target] = true;
+      if (focus[e.target] && !focus[e.source]) out[e.source] = true;
+    });
+    return out;
+  }
+
+  // 节点层盖在连线层上，选中的线如果中段穿过功能块，只改颜色仍然看不见。
+  // 这里按同一条路径再画到节点上面：外圈淡色，中间实线。
+  function renderSelectedEdgeOverlay() {
+    var overlay = $("#edge-highlight");
+    if (!overlay) return;
+    overlay.innerHTML = "";
+    if (typeof CSS === "undefined" || !CSS.escape) return;
+    var layer = $("#edge-layer");
+    if (!layer) return;
+    selectedEdgeIdList().forEach(function (edgeId) {
+      var src = layer.querySelector(
+        'path.edge-draw[data-edge-id="' + CSS.escape(edgeId) + '"]'
+      );
+      if (!src) return;
+      ["edge-halo", "edge-selected"].forEach(function (cls) {
+        var path = document.createElementNS(SVG_NS, "path");
+        path.setAttribute("d", src.getAttribute("d"));
+        path.setAttribute("class", cls);
+        if (cls === "edge-selected") {
+          path.setAttribute("marker-end", src.getAttribute("marker-end") || "");
+        }
+        overlay.appendChild(path);
+      });
     });
   }
 
@@ -1376,73 +1832,288 @@
     };
   }
 
-  function curveBetween(x1, y1, x2, y2) {
-    var midX = (x1 + x2) / 2;
-    return "M " + x1 + " " + y1 + " C " + midX + " " + y1 + ", " + midX + " " + y2 + ", " + x2 + " " + y2;
+  // ── 直角连线路由 ────────────────────────────────────────────────────────
+  // 统一在「上→下」坐标系里算：左→右的图先把 x/y 对调，算完再调回来，
+  // 两种流向共用一套规则。
+  //   - 目标在下游：从目标顶边进，依次试直连 / 中间拐 / 靠起点拐 / 靠终点拐 /
+  //     从挡路的块旁边绕，取第一条不穿过其他功能块的；
+  //   - 目标和起点大致同一行：从目标朝向起点的那一侧进；
+  //   - 目标在上游（回流）：绕到整张图外侧的通道走，画成虚线。每条回流占一条
+  //     通道，纵向不重叠的回流共用同一条，避免外侧铺出一排平行线。
+  var ROUTE_GAP = 18;     // 出口直出、入口前直进的长度
+  var ROUTE_PAD = 6;      // 判断穿块时把功能块向外扩的余量
+  var LANE_GAP = 14;      // 外侧通道之间的间距
+  var CORNER = 8;         // 折角圆角半径
+  var ARROW_GAP = 6;      // 终点离功能块边缘留给箭头的距离
+
+  function cssEscape(s) {
+    if (typeof CSS !== "undefined" && CSS.escape) return CSS.escape(String(s));
+    return String(s).replace(/["\\]/g, "\\$&");
   }
 
-  function makeEdgePath(d, edgeId, cls, arrow, onClick) {
-    var path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", d);
-    path.setAttribute("data-edge-id", edgeId);
-    var selected = (state.selectedEdgeId === edgeId);
-    path.setAttribute("class", cls + (selected ? " edge-selected" : ""));
-    path.setAttribute("marker-end", "url(#" + (selected ? "arrow-selected" : arrow) + ")");
-    path.addEventListener("click", function (e) {
+  function portRatio(idx, count) {
+    return (idx + 0.5) / Math.max(count, 1);
+  }
+
+  function routeContext() {
+    var dir = flowDirection();
+    var boxes = {};
+    var canon = [];
+    var minX = Infinity, maxX = -Infinity;
+    state.graph.nodes.forEach(function (n) {
+      var b = nodeBox(n.id);
+      if (!b) return;
+      boxes[n.id] = b;
+      var c = canonBox(dir, b);
+      canon.push(c);
+      minX = Math.min(minX, c.x);
+      maxX = Math.max(maxX, c.x + c.w);
+    });
+    return {
+      dir: dir, boxes: boxes, canon: canon,
+      minX: isFinite(minX) ? minX : 0, maxX: isFinite(maxX) ? maxX : 0,
+      lanes: { near: [], far: [] },
+      extent: { x: 0, y: 0 },
+    };
+  }
+
+  function canonBox(dir, b) {
+    return dir === "TB" ? { x: b.x, y: b.y, w: b.w, h: b.h } : { x: b.y, y: b.x, w: b.h, h: b.w };
+  }
+
+  function routeEdge(ctx, srcId, tgtId, ratio) {
+    var dir = ctx.dir;
+    var s = canonBox(dir, ctx.boxes[srcId]);
+    var t = canonBox(dir, ctx.boxes[tgtId]);
+    var obstacles = [];
+    Object.keys(ctx.boxes).forEach(function (id) {
+      if (id !== srcId && id !== tgtId) obstacles.push(canonBox(dir, ctx.boxes[id]));
+    });
+    var S = { x: s.x + s.w * ratio, y: s.y + s.h };
+    var res = routeCanon(ctx, s, t, S, obstacles, srcId === tgtId);
+    if (dir !== "TB") {
+      res.points = res.points.map(function (p) { return { x: p.y, y: p.x }; });
+    }
+    res.points.forEach(function (p) {
+      ctx.extent.x = Math.max(ctx.extent.x, p.x);
+      ctx.extent.y = Math.max(ctx.extent.y, p.y);
+    });
+    return res;
+  }
+
+  function routeCanon(ctx, s, t, S, obstacles, selfLoop) {
+    var G = ROUTE_GAP;
+    var T = { x: t.x + t.w / 2, y: t.y - ARROW_GAP };
+    if (!selfLoop && t.y >= S.y + 2 * G) {
+      var cands = forwardCandidates(S, T, obstacles);
+      // 出口正下方就落在目标顶边上时直接竖着下去，不为了对准入口圆点拐一个小弯
+      // （条件 / 子流程块的出口在底边 1/4、3/4 处，下一块的入口在正中）
+      if (S.x >= t.x + CORNER * 2 && S.x <= t.x + t.w - CORNER * 2) {
+        cands.unshift([S, { x: S.x, y: T.y }]);
+      }
+      for (var i = 0; i < cands.length; i++) {
+        if (!pathHits(cands[i], obstacles)) return { points: cands[i], back: false };
+      }
+      return { points: elbow(S, T, Math.round((S.y + T.y) / 2)), back: false };
+    }
+    if (!selfLoop && t.y + t.h > s.y) {
+      var side = sideEntry(s, t, S);
+      if (side && !pathHits(side, obstacles)) return { points: side, back: false };
+    }
+    return { points: backRoute(ctx, S, T), back: true };
+  }
+
+  function elbow(S, T, y) {
+    if (Math.abs(S.x - T.x) < 1) return [S, { x: S.x, y: T.y }];
+    return [S, { x: S.x, y: y }, { x: T.x, y: y }, T];
+  }
+
+  function forwardCandidates(S, T, obstacles) {
+    var G = ROUTE_GAP;
+    var mid = Math.round((S.y + T.y) / 2);
+    var out = [elbow(S, T, mid), elbow(S, T, S.y + G), elbow(S, T, T.y - G)];
+    var blockers = obstacles.filter(function (o) {
+      return segmentsHitBox(out[0], o);
+    });
+    if (blockers.length) {
+      var right = Math.max.apply(null, blockers.map(function (o) { return o.x + o.w; })) + G;
+      var left = Math.min.apply(null, blockers.map(function (o) { return o.x; })) - G;
+      [right, left].forEach(function (L) {
+        if (L < 16) return;
+        out.push([S, { x: S.x, y: S.y + G }, { x: L, y: S.y + G },
+                  { x: L, y: T.y - G }, { x: T.x, y: T.y - G }, T]);
+      });
+    }
+    return out;
+  }
+
+  // 同一行的目标：从起点底下横过去，再从目标的侧边进
+  function sideEntry(s, t, S) {
+    var G = ROUTE_GAP;
+    var ty = t.y + t.h / 2;
+    var y = S.y + G;
+    if (t.x + t.w / 2 >= s.x + s.w / 2) {
+      var ax = t.x - G;
+      if (ax <= S.x) return null;
+      return [S, { x: S.x, y: y }, { x: ax, y: y }, { x: ax, y: ty }, { x: t.x - ARROW_GAP, y: ty }];
+    }
+    var bx = t.x + t.w + G;
+    if (bx >= S.x) return null;
+    return [S, { x: S.x, y: y }, { x: bx, y: y }, { x: bx, y: ty }, { x: t.x + t.w + ARROW_GAP, y: ty }];
+  }
+
+  // 回流只绕开它纵向跨度内的那些功能块，不绕整张图：短回路贴着附近走，
+  // 跨度大的回路自然绕得远。
+  function backRoute(ctx, S, T) {
+    var G = ROUTE_GAP;
+    var lo = Math.min(S.y, T.y) - G, hi = Math.max(S.y, T.y) + G;
+    var minX = Math.min(S.x, T.x), maxX = Math.max(S.x, T.x);
+    ctx.canon.forEach(function (b) {
+      if (b.y + b.h < lo || b.y > hi) return;
+      minX = Math.min(minX, b.x);
+      maxX = Math.max(maxX, b.x + b.w);
+    });
+    var center = (ctx.minX + ctx.maxX) / 2;
+    var order = (S.x + T.x) / 2 < center ? ["near", "far"] : ["far", "near"];
+    for (var k = 0; k < order.length; k++) {
+      var side = order[k];
+      var base = side === "far" ? maxX + 2 * G : minX - 2 * G;
+      var step = side === "far" ? LANE_GAP : -LANE_GAP;
+      var L = freeLane(ctx.lanes[side], base, step, lo, hi);
+      if (side === "near" && L < 16) continue;   // 左边 / 上边贴着画布边缘了，改走另一侧
+      ctx.lanes[side].push({ x: L, lo: lo, hi: hi });
+      var lane = Math.round(Math.abs(L - base) / LANE_GAP);
+      var off = Math.min(lane, 4) * 4;
+      var y1 = S.y + G + off, y2 = T.y - G - off;
+      return [S, { x: S.x, y: y1 }, { x: L, y: y1 }, { x: L, y: y2 }, { x: T.x, y: y2 }, T];
+    }
+    return elbow(S, T, S.y + G);
+  }
+
+  // 从 base 起按 step 往外找一条竖线位置，和已占用的回流线在纵向上重叠时就不能挨太近
+  function freeLane(used, base, step, lo, hi) {
+    for (var i = 0; i < 200; i++) {
+      var x = base + i * step;
+      var clash = used.some(function (u) {
+        return Math.abs(u.x - x) < LANE_GAP - 1 && !(hi + 8 < u.lo || lo - 8 > u.hi);
+      });
+      if (!clash) return x;
+    }
+    return base + 200 * step;
+  }
+
+  function pathHits(points, obstacles) {
+    return obstacles.some(function (o) { return segmentsHitBox(points, o); });
+  }
+
+  function segmentsHitBox(points, o) {
+    var x0 = o.x - ROUTE_PAD, x1 = o.x + o.w + ROUTE_PAD;
+    var y0 = o.y - ROUTE_PAD, y1 = o.y + o.h + ROUTE_PAD;
+    for (var i = 1; i < points.length; i++) {
+      var a = points[i - 1], b = points[i];
+      var minX = Math.min(a.x, b.x), maxX = Math.max(a.x, b.x);
+      var minY = Math.min(a.y, b.y), maxY = Math.max(a.y, b.y);
+      if (maxX > x0 && minX < x1 && maxY > y0 && minY < y1) return true;
+    }
+    return false;
+  }
+
+  function roundedPath(points) {
+    var pts = [];
+    points.forEach(function (p) {
+      var last = pts[pts.length - 1];
+      if (last && Math.abs(last.x - p.x) < 0.5 && Math.abs(last.y - p.y) < 0.5) return;
+      var prev = pts[pts.length - 2];
+      // 三点共线时去掉中间点，否则会在直线中段画出一个圆角
+      if (prev && last && ((prev.x === last.x && last.x === p.x) || (prev.y === last.y && last.y === p.y))) {
+        pts[pts.length - 1] = p;
+        return;
+      }
+      pts.push(p);
+    });
+    if (pts.length < 2) return "";
+    var d = "M " + pts[0].x + " " + pts[0].y;
+    for (var i = 1; i < pts.length - 1; i++) {
+      var p0 = pts[i - 1], p = pts[i], p1 = pts[i + 1];
+      var r = Math.min(CORNER, dist(p0, p) / 2, dist(p, p1) / 2);
+      var a = towards(p, p0, r), b = towards(p, p1, r);
+      d += " L " + a.x + " " + a.y + " Q " + p.x + " " + p.y + " " + b.x + " " + b.y;
+    }
+    var end = pts[pts.length - 1];
+    return d + " L " + end.x + " " + end.y;
+  }
+
+  function dist(a, b) { return Math.abs(a.x - b.x) + Math.abs(a.y - b.y); }
+
+  function towards(from, to, r) {
+    var len = dist(from, to) || 1;
+    return { x: from.x + (to.x - from.x) * r / len, y: from.y + (to.y - from.y) * r / len };
+  }
+
+  function makeEdgePath(d, edgeId, cls, arrow, onClick, ends) {
+    var group = document.createElementNS(SVG_NS, "g");
+    var hit = document.createElementNS(SVG_NS, "path");
+    hit.setAttribute("d", d);
+    hit.setAttribute("class", "edge-hit");
+    hit.setAttribute("data-edge-id", edgeId);
+    if (ends) {
+      // 悬停一条线时把它两端的功能块标出来，线密的时候不用顺着线找
+      var mark = function (on) {
+        [ends.source, ends.target].forEach(function (id) {
+          var el = document.querySelector('.flow-node[data-node-id="' + cssEscape(id) + '"]');
+          if (el) el.classList.toggle("edge-endpoint", on);
+        });
+      };
+      hit.addEventListener("mouseenter", function () { mark(true); });
+      hit.addEventListener("mouseleave", function () { mark(false); });
+    }
+    hit.addEventListener("click", function (e) {
+      if (Date.now() < marqueeClickBlock) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       e.stopPropagation();
       onClick();
     });
-    return path;
+    var path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("data-edge-id", edgeId);
+    var selected = isEdgeSelected(edgeId);
+    path.setAttribute("class", "edge-draw " + cls + (selected ? " edge-selected" : ""));
+    path.setAttribute("marker-end", "url(#" + (selected ? "arrow-selected" : arrow) + ")");
+    group.appendChild(hit);
+    group.appendChild(path);
+    return group;
   }
 
-  function edgePathEl(edge) {
-    var src = nodeBox(edge.source), tgt = nodeBox(edge.target);
-    if (!src || !tgt) return null;
-
-    var schema = nodeSchema(findNode(edge.source));
-    var outputs = schema.outputs && schema.outputs.length ? schema.outputs : ["out"];
+  function edgePathEl(edge, ctx, focus) {
+    if (!ctx.boxes[edge.source] || !ctx.boxes[edge.target]) return null;
+    var srcNode = findNode(edge.source);
+    var schema = nodeSchema(srcNode);
+    var outputs = Array.isArray(schema.outputs) && schema.outputs.length ? schema.outputs : ["out"];
+    var parallel = srcNode && srcNode.type === "parallel";
+    if (parallel) outputs = ["default"];
     var idx = edge.branch ? outputs.indexOf(edge.branch) : 0;
     if (idx < 0) idx = 0;
-    // 出端口的纵向位置要和 renderNodeEl 里给端口设的 top 百分比保持一致
-    var portYRatio = outputs.length > 1 ? (0.3 + idx * 0.4) : 0.5;
-
-    var x1 = src.x + src.w;
-    var y1 = src.y + src.h * portYRatio;
-    var x2 = tgt.x - 6, y2 = tgt.y + tgt.h / 2;
+    var route = routeEdge(ctx, edge.source, edge.target, portRatio(idx, outputs.length));
 
     var cls = "";
     var arrow = "arrow-default";
-    var srcNode = findNode(edge.source);
-    if (srcNode && srcNode.type === "parallel") {
+    if (parallel || edge.branch === "branch") {
       cls = "branch-parallel";
       arrow = "arrow-parallel";
-    } else {
-      if (edge.branch === "true") { cls = "branch-true"; arrow = "arrow-true"; }
-      if (edge.branch === "false") { cls = "branch-false"; arrow = "arrow-false"; }
-      if (edge.branch === "branch") { cls = "branch-parallel"; arrow = "arrow-parallel"; }
+    } else if (edge.branch === "true") {
+      cls = "branch-true"; arrow = "arrow-true";
+    } else if (edge.branch === "false") {
+      cls = "branch-false"; arrow = "arrow-false";
     }
+    if (route.back) cls += " edge-back";
+    if (focus && (focus[edge.source] || focus[edge.target])) cls += " edge-related";
 
-    return makeEdgePath(curveBetween(x1, y1, x2, y2), edge.id, cls, arrow, function () {
+    return makeEdgePath(roundedPath(route.points), edge.id, cls.trim(), arrow, function () {
       selectEdge(edge.id);
-    });
-  }
-
-  function parallelPathEl(link) {
-    var src = nodeBox(link.source), tgt = nodeBox(link.target);
-    if (!src || !tgt) return null;
-    // 起点取 parallel 节点的右下角：既和 success/failure 出端口（在右侧 30%/70%
-    // 高度）错开、能一眼看出是并行分支，又保证一出发就在节点边界之外——从底边
-    // 中部出发的话，去往右上方的分支得绕回来穿过节点，会被节点盖住（节点层在连线层之上）。
-    // 多条分支共用同一个起点，视觉上就是"一点发散"，正好对应并行语义。
-    var x1 = src.x + src.w, y1 = src.y + src.h;
-    var x2 = tgt.x - 6, y2 = tgt.y + tgt.h / 2;
-    // 控制点至少向右探出一段，避免目标很近时曲线向左回绕又钻回节点底下
-    var c2x = Math.max(x2 - 70, x1 + 40);
-    var d = "M " + x1 + " " + y1 +
-            " C " + (x1 + 40) + " " + y1 + ", " + c2x + " " + y2 + ", " + x2 + " " + y2;
-    return makeEdgePath(d, link.id, "branch-parallel", "arrow-parallel", function () {
-      selectEdge(link.id);
-    });
+    }, edge);
   }
 
   function startConnect(sourceId, branch) {
@@ -1483,6 +2154,19 @@
   }
 
   document.addEventListener("mousemove", function (e) {
+    if (marqueeState) {
+      var p = clientToGraph(e);
+      marqueeState.x1 = p.x;
+      marqueeState.y1 = p.y;
+      if (!marqueeState.moved &&
+          Math.abs(e.clientX - marqueeState.sx) < 4 &&
+          Math.abs(e.clientY - marqueeState.sy) < 4) {
+        return;
+      }
+      marqueeState.moved = true;
+      updateMarqueeEl();
+      return;
+    }
     if (!dragState) return;
     // 点击选中时鼠标几乎总会抖几像素；不到阈值就当点击，不改坐标、不标未保存。
     if (!dragState.moved) {
@@ -1493,18 +2177,41 @@
       dragState.moved = true;
       captureUndo();
     }
-    var node = findNode(dragState.id);
-    if (!node) return;
     var dx = (e.clientX - dragState.startX) / state.zoom,
         dy = (e.clientY - dragState.startY) / state.zoom;
-    node.x = dragState.origX + dx;
-    node.y = dragState.origY + dy;
+    // 按被拖的那一块吸附到网格，整组用同一个位移，块之间的相对位置不变。
+    // 按住 Alt 临时不吸附，用来微调。
+    var lead = (dragState.origins || []).filter(function (o) { return o.id === dragState.id; })[0];
+    if (lead && !e.altKey) {
+      dx = snapToGrid(lead.x + dx) - lead.x;
+      dy = snapToGrid(lead.y + dy) - lead.y;
+    }
+    (dragState.origins || []).forEach(function (origin) {
+      var n = findNode(origin.id);
+      if (!n) return;
+      n.x = origin.x + dx;
+      n.y = origin.y + dy;
+    });
     renderCanvas();
   });
   document.addEventListener("mouseup", function () {
-    if (dragState && dragState.moved) markDirty();
+    if (marqueeState) finishMarquee();
+    if (dragState && dragState.moved) {
+      markDirty();
+      if (dragState.keepGroup && dragState.origins && dragState.origins.length > 1) {
+        setStatus("已移动 " + dragState.origins.length + " 个功能块");
+      }
+    }
     dragState = null;
   });
+  document.addEventListener("click", function (e) {
+    if (Date.now() >= marqueeClickBlock) return;
+    var canvas = document.getElementById("canvas-wrapper");
+    if (!canvas || e.target === canvas || (e.target.closest && e.target.closest("#canvas-wrapper"))) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && connectState) {
       connectState = null;
@@ -1526,15 +2233,15 @@
     }
     if (e.key === "Delete") {
       if (isTextEntry(e.target)) return;
-      if (state.selectedEdgeId) deleteEdge(state.selectedEdgeId);
-      else if (state.selectedNodeId) deleteNode(state.selectedNodeId);
+      if (state.selectedEdgeId && !selectionNodeIds().length) deleteEdge(state.selectedEdgeId);
+      else deleteSelected();
     }
     // 复制/粘贴/再生一个。放行条件比上面的 Ctrl+Z 更宽：任何输入框里都放行
     // （Ctrl+C 得照常复制文字），而且只要有弹窗开着就不接——那会儿用户在跟弹窗
     // 打交道，往背后的画布塞一个节点纯属意外。
     var key = (e.key || "").toLowerCase();
     if (mod && !e.altKey && !e.shiftKey && (key === "c" || key === "v" || key === "d")) {
-      if (isTextEntry(e.target) || document.querySelector(".modal-box")) return;
+      if (isTypingTarget(e.target) || document.querySelector(".modal-box")) return;
       e.preventDefault();   // Ctrl+D 默认是加书签，必须拦住
       if (key === "c") copySelectedNode();
       else if (key === "v") pasteNode();
@@ -1542,23 +2249,61 @@
     }
   });
 
+  function forgetSelection() {
+    state.selectedNodeId = null;
+    state.selectedNodeIds = [];
+    state.selectedEdgeId = null;
+    state.selectedEdgeIds = [];
+  }
+
+  function isNodeSelected(id) {
+    if (state.selectedNodeIds && state.selectedNodeIds.indexOf(id) >= 0) return true;
+    return state.selectedNodeId === id;
+  }
+
+  function isEdgeSelected(id) {
+    if (state.selectedEdgeId === id) return true;
+    return !!(state.selectedEdgeIds && state.selectedEdgeIds.indexOf(id) >= 0);
+  }
+
+  function selectedEdgeIdList() {
+    var ids = [];
+    if (state.selectedEdgeId) ids.push(state.selectedEdgeId);
+    (state.selectedEdgeIds || []).forEach(function (id) {
+      if (ids.indexOf(id) < 0) ids.push(id);
+    });
+    return ids;
+  }
+
   function selectNode(id) {
     state.selectedNodeId = id;
-    state.selectedEdgeId = null;   // 节点和连线同一时刻只选中一个，属性面板不会二义
+    state.selectedNodeIds = [id];
+    state.selectedEdgeId = null;
+    state.selectedEdgeIds = [];
     renderCanvas();
     renderInspector();
   }
 
   function selectEdge(edgeId) {
     state.selectedEdgeId = edgeId;
+    state.selectedEdgeIds = [];
     state.selectedNodeId = null;
+    state.selectedNodeIds = [];
+    renderCanvas();
+    renderInspector();
+  }
+
+  function selectGroup(nodeIds, edgeIds) {
+    state.selectedNodeIds = nodeIds.slice();
+    state.selectedEdgeIds = edgeIds.slice();
+    state.selectedNodeId = nodeIds.length === 1 ? nodeIds[0] : null;
+    state.selectedEdgeId = null;
     renderCanvas();
     renderInspector();
   }
 
   function clearSelection() {
-    state.selectedNodeId = null;
-    state.selectedEdgeId = null;
+    forgetSelection();
     renderCanvas();
     renderInspector();
   }
@@ -1585,8 +2330,15 @@
     } else {
       state.graph.edges = state.graph.edges.filter(function (e) { return e.id !== edgeId; });
     }
+    // 并行块的支路同时记在 params.branches 里，而同步会按它把连线补回来；
+    // 不先从这里拿掉，删掉的支路线马上又出现。
+    var src = findNode(edge.source);
+    if (src && src.type === "parallel" && src.params && Array.isArray(src.params.branches)) {
+      src.params.branches = src.params.branches.filter(function (t) { return t !== edge.target; });
+    }
     syncParallelBranches();
     if (state.selectedEdgeId === edgeId) state.selectedEdgeId = null;
+    state.selectedEdgeIds = (state.selectedEdgeIds || []).filter(function (id) { return id !== edgeId; });
     markDirty();
     renderCanvas();
     renderInspector();
@@ -1594,24 +2346,475 @@
 
   // ── 6. 属性检查器 ────────────────────────────────────────────────────────
 
+  var VAR_SCOPES = [
+    { id: "private", label: "private" },
+    { id: "protected", label: "protected" },
+    { id: "public", label: "public" },
+  ];
+
+  function normalizeScope(scope) {
+    if (scope === "graph" || scope === "auto" || scope === "private") return "private";
+    if (scope === "global" || scope === "extern" || scope === "public") return "public";
+    if (scope === "child" || scope === "static" || scope === "protected") return "protected";
+    return "protected";
+  }
+
+  function contextVars() {
+    var vars = state.graph && state.graph.context_vars;
+    if (!vars || typeof vars !== "object" || Array.isArray(vars)) {
+      vars = {};
+      if (state.graph) state.graph.context_vars = vars;
+    }
+    return vars;
+  }
+
+  function varScopeMap() {
+    var scopes = state.graph && state.graph.var_scope;
+    if (!scopes || typeof scopes !== "object" || Array.isArray(scopes)) {
+      scopes = {};
+      if (state.graph) state.graph.var_scope = scopes;
+    }
+    return scopes;
+  }
+
+  function literalVarName(raw) {
+    var name = String(raw == null ? "" : raw).trim();
+    if (!name || name.indexOf("{{") >= 0) return "";
+    if (!/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/.test(name)) return "";
+    return name;
+  }
+
+  function ensureDefaultVarScopes() {
+    if (!state.graph) return false;
+    var scopes = varScopeMap();
+    var changed = false;
+    Object.keys(localVariableSources()).forEach(function (name) {
+      if (scopes[name]) return;
+      scopes[name] = "protected";
+      changed = true;
+    });
+    return changed;
+  }
+
+  function declareVar(name) {
+    var vars = contextVars();
+    var created = false;
+    if (!Object.prototype.hasOwnProperty.call(vars, name)) {
+      vars[name] = "";
+      created = true;
+    }
+    var scopes = varScopeMap();
+    if (!scopes[name]) {
+      scopes[name] = "protected";
+      created = true;
+    }
+    return created;
+  }
+
+  function localVariableSources() {
+    var sources = {};
+    Object.keys(contextVars()).forEach(function (key) { sources[key] = "默认"; });
+    (state.graph.nodes || []).forEach(function (node) {
+      if (!node || !node.params) return;
+      if (node.type !== "set_variable" && node.type !== "condition") return;
+      var name = literalVarName(node.params.var);
+      if (!name) return;
+      if (!sources[name]) sources[name] = node.type === "set_variable" ? "设置变量" : "条件";
+      else if (node.type === "set_variable" && sources[name] !== "默认") sources[name] = "设置变量";
+    });
+    return sources;
+  }
+
+  function externalVariables() {
+    var found = [];
+    var seen = {};
+    var mine = localVariableSources();
+    var graphs = state.graphsById || {};
+    Object.keys(graphs).forEach(function (id) {
+      if (id === state.flowId) return;
+      var graph = graphs[id] || {};
+      var scopes = graph.var_scope || {};
+      var values = graph.context_vars || {};
+      Object.keys(scopes).forEach(function (name) {
+        if (mine[name] || seen[name]) return;
+        var scope = scopes[name];
+        scope = normalizeScope(scope);
+        if (scope !== "public" && scope !== "protected") return;
+        seen[name] = true;
+        found.push({
+          name: name,
+          value: Object.prototype.hasOwnProperty.call(values, name) ? values[name] : "",
+          scope: scope,
+          from: id,
+        });
+      });
+    });
+    return found;
+  }
+
+  function availableVarNames() {
+    var names = Object.keys(localVariableSources());
+    externalVariables().forEach(function (item) {
+      if (names.indexOf(item.name) < 0) names.push(item.name);
+    });
+    names.sort();
+    return names;
+  }
+
+  function refreshOtherGraphs() {
+    var project = state.project;
+    if (!project) return;
+    api(projectBase() + "/flows").then(function (res) {
+      var ids = (res.flows || []).map(function (item) {
+        return typeof item === "string" ? item : item.id;
+      }).filter(function (id) { return id && id !== state.flowId; });
+      var next = {};
+      if (state.project === project && state.flowId && state.graph) {
+        next[state.flowId] = state.graph;
+      }
+      return Promise.all(ids.map(function (id) {
+        return api(projectBase() + "/flows/" + encodeURIComponent(id)).then(function (one) {
+          if (one && one.success && one.graph) next[id] = one.graph;
+        });
+      })).then(function () { return next; });
+    }).then(function (next) {
+      if (state.project !== project || !next) return;
+      state.graphsById = next;
+      renderInspector();
+    }).catch(function () {});
+  }
+
+  function formatVarValue(value) {
+    if (value === null || value === undefined) return "";
+    if (typeof value === "string") return value;
+    if (typeof value === "number" || typeof value === "boolean") return String(value);
+    try { return JSON.stringify(value); } catch (e) { return String(value); }
+  }
+
+  function parseVarValue(text) {
+    var raw = String(text == null ? "" : text);
+    var trimmed = raw.trim();
+    if (trimmed === "") return "";
+    if (trimmed === "true") return true;
+    if (trimmed === "false") return false;
+    if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) return Number(trimmed);
+    if ((trimmed.charAt(0) === "{" && trimmed.charAt(trimmed.length - 1) === "}") ||
+        (trimmed.charAt(0) === "[" && trimmed.charAt(trimmed.length - 1) === "]") ||
+        (trimmed.charAt(0) === "\"" && trimmed.charAt(trimmed.length - 1) === "\"")) {
+      try { return JSON.parse(trimmed); } catch (e) { return raw; }
+    }
+    return raw;
+  }
+
+  function renameVariableUses(oldName, newName) {
+    (state.graph.nodes || []).forEach(function (node) {
+      if (!node || !node.params) return;
+      if ((node.type === "set_variable" || node.type === "condition") && node.params.var === oldName) {
+        node.params.var = newName;
+      }
+    });
+  }
+
+  function variableStillUsed(name) {
+    return (state.graph.nodes || []).some(function (node) {
+      return node && node.params &&
+        (node.type === "set_variable" || node.type === "condition") &&
+        node.params.var === name;
+    });
+  }
+
+  function ctxField(labelText, control) {
+    var row = document.createElement("div");
+    row.className = "ctx-field";
+    var label = document.createElement("span");
+    label.className = "ctx-field-label";
+    label.textContent = labelText;
+    row.appendChild(label);
+    row.appendChild(control);
+    return row;
+  }
+
+  function makeScopeSelect(value, disabled) {
+    var scope = document.createElement("select");
+    scope.className = "ctx-scope";
+    scope.title = "private 仅当前流程；protected 当前流程、同项目流程和子流程，改完立刻可见；public 所有流程都可以访问";
+    scope.disabled = !!disabled;
+    VAR_SCOPES.forEach(function (item) {
+      var opt = document.createElement("option");
+      opt.value = item.id;
+      opt.textContent = item.label;
+      scope.appendChild(opt);
+    });
+    scope.value = normalizeScope(value);
+    return scope;
+  }
+
+  function appendVariableEditor(box, key, source) {
+    var block = document.createElement("div");
+    block.className = "ctx-var-block";
+    var name = document.createElement("input");
+    name.value = key;
+    name.title = "变量名";
+    var scope = makeScopeSelect(varScopeMap()[key], false);
+    var del = document.createElement("button");
+    del.className = "ctx-del";
+    del.type = "button";
+    del.textContent = "删除";
+    name.addEventListener("change", function () {
+      var next = literalVarName(name.value);
+      if (next === key) return;
+      if (!next) {
+        setStatus("变量名只能是字母、数字、下划线和点");
+        name.value = key;
+        return;
+      }
+      if (Object.prototype.hasOwnProperty.call(contextVars(), next) || varScopeMap()[next]) {
+        setStatus("已有同名变量 " + next);
+        name.value = key;
+        return;
+      }
+      captureUndo();
+      var current = contextVars();
+      if (Object.prototype.hasOwnProperty.call(current, key)) {
+        current[next] = current[key];
+        delete current[key];
+      }
+      var scopes = varScopeMap();
+      scopes[next] = normalizeScope(scopes[key]);
+      delete scopes[key];
+      renameVariableUses(key, next);
+      markDirty();
+      renderInspector();
+    });
+    scope.addEventListener("change", function () {
+      if (normalizeScope(varScopeMap()[key]) === scope.value && varScopeMap()[key] === scope.value) return;
+      captureUndo();
+      varScopeMap()[key] = scope.value;
+      if (!Object.prototype.hasOwnProperty.call(contextVars(), key)) contextVars()[key] = "";
+      markDirty();
+      setStatus(key + " 的变量类型改为 " + scope.value);
+    });
+    del.addEventListener("click", function () {
+      if (variableStillUsed(key)) {
+        setStatus(key + " 还被本图的设置变量或条件用着，先改那些节点再删");
+        return;
+      }
+      captureUndo();
+      delete contextVars()[key];
+      delete varScopeMap()[key];
+      markDirty();
+      renderInspector();
+      setStatus("已删除流程变量 " + key);
+    });
+    var typeRow = ctxField("变量类型", scope);
+    typeRow.appendChild(del);
+    block.appendChild(typeRow);
+    block.appendChild(ctxField("变量", name));
+
+    var value = document.createElement("input");
+    var stored = Object.prototype.hasOwnProperty.call(contextVars(), key) ? contextVars()[key] : "";
+    value.value = formatVarValue(stored);
+    value.title = "默认值";
+    value.placeholder = "默认值";
+    value.addEventListener("change", function () {
+      var parsed = parseVarValue(value.value);
+      if (Object.prototype.hasOwnProperty.call(contextVars(), key) &&
+          formatVarValue(contextVars()[key]) === formatVarValue(parsed)) return;
+      captureUndo();
+      contextVars()[key] = parsed;
+      if (!varScopeMap()[key]) varScopeMap()[key] = "protected";
+      markDirty();
+      setStatus("已改流程变量 " + key + " = " + formatVarValue(parsed));
+    });
+    block.appendChild(ctxField("默认值", value));
+    var origin = document.createElement("p");
+    origin.className = "ctx-var-origin";
+    origin.textContent = "来源：" + source;
+    block.appendChild(origin);
+    box.appendChild(block);
+  }
+
+  function appendContextVars(body) {
+    if (!state.graph) return;
+    var box = document.createElement("div");
+    box.className = "ctx-vars";
+    var title = document.createElement("h4");
+    title.textContent = "流程变量";
+    box.appendChild(title);
+    var hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = "这里列出本图正在用的变量，以及同项目里 protected、public 的变量。设置变量可以下拉选择，也可以直接输入。没单独指定类型时，按 protected 写入流程的 var_scope。private 仅当前流程；protected 当前流程、同项目流程和子流程可以访问，改完立刻可见；public 所有流程都可以访问。数字直接填 1，文本直接填 abc，不用加引号。改完要点保存。";
+    box.appendChild(hint);
+
+    var sources = localVariableSources();
+    Object.keys(sources).sort().forEach(function (key) {
+      appendVariableEditor(box, key, sources[key]);
+    });
+
+    externalVariables().forEach(function (item) {
+      var block = document.createElement("div");
+      block.className = "ctx-var-block";
+      var name = document.createElement("input");
+      name.value = item.name;
+      name.disabled = true;
+      var value = document.createElement("input");
+      value.value = formatVarValue(item.value);
+      value.disabled = true;
+      block.appendChild(ctxField("变量类型", makeScopeSelect(item.scope, true)));
+      block.appendChild(ctxField("变量", name));
+      block.appendChild(ctxField("默认值", value));
+      var origin = document.createElement("p");
+      origin.className = "ctx-var-origin";
+      origin.textContent = "来源：" + item.from;
+      block.appendChild(origin);
+      box.appendChild(block);
+    });
+
+    var add = document.createElement("div");
+    add.className = "ctx-var-row";
+    var addName = document.createElement("input");
+    addName.placeholder = "新变量名";
+    var addValue = document.createElement("input");
+    addValue.placeholder = "默认值";
+    var addBtn = document.createElement("button");
+    addBtn.className = "ctx-del";
+    addBtn.type = "button";
+    addBtn.textContent = "添加";
+    function commitAdd() {
+      var next = addName.value.trim();
+      if (!next) {
+        setStatus("先填变量名");
+        return;
+      }
+      if (!/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/.test(next)) {
+        setStatus("变量名只能是字母、数字、下划线和点");
+        return;
+      }
+      if (localVariableSources()[next]) {
+        setStatus("已有同名变量 " + next);
+        return;
+      }
+      captureUndo();
+      contextVars()[next] = parseVarValue(addValue.value);
+      if (!varScopeMap()[next]) varScopeMap()[next] = "protected";
+      markDirty();
+      renderInspector();
+      setStatus("已添加流程变量 " + next);
+    }
+    addBtn.addEventListener("click", commitAdd);
+    addName.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") commitAdd();
+    });
+    addValue.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") commitAdd();
+    });
+    add.appendChild(addName);
+    add.appendChild(addValue);
+    add.appendChild(addBtn);
+    box.appendChild(add);
+    body.appendChild(box);
+  }
+
+  // 对齐以框选范围为准（和 Figma / Visio 一样）：左对齐 = 都靠到最左那块的左边。
+  // 等距只调间隔不调总跨度，首尾两块不动。
+  var ALIGN_ACTIONS = [
+    { mode: "left", text: "⇤ 左对齐" },
+    { mode: "hcenter", text: "↔ 水平居中", hint: "上→下的图里用它把一列块对成一条竖线" },
+    { mode: "right", text: "⇥ 右对齐" },
+    { mode: "top", text: "⤒ 顶对齐" },
+    { mode: "vcenter", text: "↕ 垂直居中", hint: "左→右的图里用它把一行块对成一条横线" },
+    { mode: "bottom", text: "⤓ 底对齐" },
+    { mode: "hdist", text: "⋯ 水平等距", min: 3 },
+    { mode: "vdist", text: "⋮ 垂直等距", min: 3 },
+  ];
+
+  function alignToolbar(count) {
+    var box = document.createElement("div");
+    box.className = "align-box";
+    var title = document.createElement("div");
+    title.className = "align-title";
+    title.textContent = "对齐与分布";
+    box.appendChild(title);
+    ALIGN_ACTIONS.forEach(function (a) {
+      var btn = document.createElement("button");
+      btn.textContent = a.text;
+      btn.disabled = count < (a.min || 2);
+      btn.title = btn.disabled ? "至少框选 " + a.min + " 块才能等距" : (a.hint || a.text.slice(2));
+      btn.addEventListener("click", function () { alignSelection(a.mode); });
+      box.appendChild(btn);
+    });
+    return box;
+  }
+
+  function alignSelection(mode) {
+    var items = selectionNodeIds().map(function (id) {
+      var b = nodeBox(id);
+      return b ? { node: findNode(id), x: b.x, y: b.y, w: b.w, h: b.h } : null;
+    }).filter(Boolean);
+    if (items.length < 2) return;
+    var left = Math.min.apply(null, items.map(function (i) { return i.x; }));
+    var right = Math.max.apply(null, items.map(function (i) { return i.x + i.w; }));
+    var top = Math.min.apply(null, items.map(function (i) { return i.y; }));
+    var bottom = Math.max.apply(null, items.map(function (i) { return i.y + i.h; }));
+    captureUndo();
+    if (mode === "hdist" || mode === "vdist") {
+      var horiz = mode === "hdist";
+      items.sort(function (a, b) { return horiz ? a.x - b.x : a.y - b.y; });
+      var used = items.reduce(function (s, i) { return s + (horiz ? i.w : i.h); }, 0);
+      var gap = ((horiz ? right - left : bottom - top) - used) / (items.length - 1);
+      var at = horiz ? left : top;
+      items.forEach(function (i) {
+        if (horiz) i.node.x = Math.round(at); else i.node.y = Math.round(at);
+        at += (horiz ? i.w : i.h) + gap;
+      });
+    } else {
+      items.forEach(function (i) {
+        var n = i.node;
+        if (mode === "left") n.x = left;
+        else if (mode === "hcenter") n.x = Math.round((left + right) / 2 - i.w / 2);
+        else if (mode === "right") n.x = right - i.w;
+        else if (mode === "top") n.y = top;
+        else if (mode === "vcenter") n.y = Math.round((top + bottom) / 2 - i.h / 2);
+        else if (mode === "bottom") n.y = bottom - i.h;
+      });
+    }
+    markDirty();
+    renderCanvas();
+    setStatus("已对齐 " + items.length + " 个功能块，Ctrl+Z 可撤销");
+  }
+
   function renderInspector() {
     var body = $("#inspector-body");
     body.innerHTML = "";
 
     if (state.selectedEdgeId) {
       renderEdgeInspector(body, state.selectedEdgeId);
+      appendContextVars(body);
+      return;
+    }
+
+    if (state.selectedNodeIds && state.selectedNodeIds.length > 1) {
+      var picked = state.selectedNodeIds.length;
+      var linked = (state.selectedEdgeIds || []).length;
+      body.innerHTML = '<p class="hint">已框选 ' + picked + ' 个功能块、' + linked +
+        ' 条连线。拖其中一块，整组连同连线一起移动。Ctrl+C 复制，Ctrl+V 粘贴，Ctrl+D 原地再生，Delete 删除。双击其中一块可改这一块的参数。</p>';
+      body.appendChild(alignToolbar(picked));
+      appendContextVars(body);
       return;
     }
 
     var node = state.selectedNodeId ? findNode(state.selectedNodeId) : null;
     if (!node) {
-      body.innerHTML = '<p class="hint">点击画布上的节点以编辑参数，点击连线可查看/删除该连线</p>';
+      body.innerHTML = '<p class="hint">点击功能块编辑参数，点击连线可查看或删除。在空白处拖出矩形可框选多个功能块和连线，再 Ctrl+C / Ctrl+V 整组复制。本流程的默认变量在下面的「流程变量」里改。</p>';
+      appendContextVars(body);
       return;
     }
 
     var schema = nodeSchema(node);
 
-    body.appendChild(makeField("string", "id", node.id, true, function () {}));
+    body.appendChild(makeField("string", "id", node.id, false, function (v) {
+      renameNodeId(node, v);
+    }));
     body.appendChild(makeField("string", "label（展示名）", node.label, false, function (v) {
       if ((node.label || "") === v) return;
       captureUndo();
@@ -1631,6 +2834,10 @@
     body.appendChild(startRow);
 
     (schema.fields || []).forEach(function (field) {
+      if (field.name === "var" && (node.type === "set_variable" || node.type === "condition")) {
+        body.appendChild(makeVarField(node, field));
+        return;
+      }
       var value = node.params[field.name];
       if (value === undefined) value = field.default !== undefined ? field.default : "";
       var displayValue = (field.type === "json" && typeof value !== "string")
@@ -1660,7 +2867,9 @@
         markDirty();
         renderCanvas();   // params.branches 改了要重画并行分支线
       }, field.options);
-      if (field.hint) {
+      if (field.hint && (field.name === "success_field" || field.name === "success_value")) {
+        bindLabelTip(row, field.hint);
+      } else if (field.hint) {
         var hint = document.createElement("div");
         hint.className = "field-hint";
         hint.textContent = field.hint;
@@ -1727,7 +2936,6 @@
       hint.className = "hint";
       hint.textContent = "该节点还没有任何连线";
       body.appendChild(hint);
-      return;
     }
 
     related.forEach(function (item) {
@@ -1760,6 +2968,7 @@
 
       body.appendChild(row);
     });
+    appendContextVars(body);
   }
 
   function renderEdgeInspector(body, edgeId) {
@@ -1836,6 +3045,89 @@
     return raw;
   }
 
+  function makeVarField(node, field) {
+    var value = node.params[field.name];
+    if (value === undefined || value === null) value = "";
+    var row = document.createElement("div");
+    row.className = "field-row";
+    var label = document.createElement("label");
+    label.textContent = field.label || "变量名";
+    row.appendChild(label);
+    var input = document.createElement("input");
+    input.type = "text";
+    input.placeholder = "输入新变量，或从列表选择";
+    input.setAttribute("list", "var-choices");
+    input.value = value;
+    var list = document.getElementById("var-choices");
+    if (!list) {
+      list = document.createElement("datalist");
+      list.id = "var-choices";
+      document.body.appendChild(list);
+    }
+    list.innerHTML = "";
+    availableVarNames().forEach(function (name) {
+      var opt = document.createElement("option");
+      opt.value = name;
+      list.appendChild(opt);
+    });
+    input.addEventListener("change", function () {
+      var next = input.value.trim();
+      if (sameParamValue(node.params[field.name], next)) return;
+      captureUndo();
+      node.params[field.name] = next;
+      var literal = literalVarName(next);
+      if (literal && !externalVariables().some(function (item) { return item.name === literal; })) {
+        declareVar(literal);
+      }
+      markDirty();
+      renderCanvas();
+      renderInspector();
+    });
+    row.appendChild(input);
+    var hint = document.createElement("div");
+    hint.className = "field-hint";
+    hint.textContent = "可直接输入，也可下拉选择本图能用的变量。新名字会记进流程变量，可见性默认是 protected。";
+    row.appendChild(hint);
+    return row;
+  }
+
+  function fieldTipEl() {
+    var tip = document.getElementById("field-tip");
+    if (tip) return tip;
+    tip = document.createElement("div");
+    tip.id = "field-tip";
+    tip.className = "field-tip";
+    tip.hidden = true;
+    document.body.appendChild(tip);
+    return tip;
+  }
+
+  function showFieldTip(anchor, text) {
+    var tip = fieldTipEl();
+    tip.textContent = text;
+    tip.hidden = false;
+    var rect = anchor.getBoundingClientRect();
+    tip.style.left = Math.max(8, rect.left) + "px";
+    tip.style.top = (rect.bottom + 6) + "px";
+    var box = tip.getBoundingClientRect();
+    if (box.right > window.innerWidth - 8) {
+      tip.style.left = Math.max(8, window.innerWidth - box.width - 8) + "px";
+    }
+  }
+
+  function hideFieldTip() {
+    var tip = document.getElementById("field-tip");
+    if (tip) tip.hidden = true;
+  }
+
+  function bindLabelTip(row, text) {
+    var label = row.querySelector("label");
+    if (!label || !text) return;
+    label.classList.add("has-tip");
+    label.addEventListener("mouseenter", function () { showFieldTip(label, text); });
+    label.addEventListener("mouseleave", hideFieldTip);
+  }
+
   function makeField(type, labelText, value, readOnly, onChange, options) {
     var row = document.createElement("div");
     row.className = "field-row";
@@ -1901,6 +3193,7 @@
 
   function currentGraphPayload() {
     syncParallelBranches();
+    ensureDefaultVarScopes();
     // 同 normalizeGraph：先透传编辑器不直接编辑的顶层字段（id / name / description / role），
     // 只重建自己管的那几项。否则保存一次就把这些字段抹掉了。
     var payload = {};
@@ -1936,6 +3229,8 @@
           });
         }
         state.enabledById[state.flowId] = !!state.graph.enabled;
+        if (!state.graphsById) state.graphsById = {};
+        state.graphsById[state.flowId] = state.graph;
         updateUnsavedUi();
         log("已保存流程 '" + state.flowId + "'", "success");
         setStatus("已保存", "ok");
@@ -2910,7 +4205,7 @@
   function buildMockSwitch() {
     var label = document.createElement("label");
     label.className = "run-mock-switch";
-    label.title = "启动或关闭本机 mock：机器人 rosbridge（9090/9091/9092）和机械臂 HTTP（http://127.0.0.1:18080/）。";
+    label.title = "按配置文件里的本机机器人名和端口启动 mock。端口被占用时启动失败，需要先把配置里的 port 改成空闲端口。机械臂 HTTP mock：http://127.0.0.1:18080/。";
 
     var input = document.createElement("input");
     input.type = "checkbox";
@@ -2973,6 +4268,13 @@
         body: JSON.stringify({ enabled: want }),
       }).then(function (r) { return r.json(); }).then(function (res) {
         apply(res);
+        if (res && res.success === false && want) {
+          showModal({
+            title: "Mock 未能启动",
+            message: (res && res.message) || "端口被占用，请修改配置文件里的 port 后再试。",
+            buttons: [{ text: "知道了", primary: true }],
+          });
+        }
         if (res && res.message) log(res.message, res.success === false ? "failure" : "info");
       }).catch(function (err) {
         input.checked = !want;
@@ -3442,13 +4744,37 @@
     function setStatus(text) {
       if (statusEl) statusEl.textContent = text;
     }
+    var buffer = "";
+
+    function foldCarriageReturns(previous, chunk) {
+      var text = previous + chunk;
+      var outText = "";
+      var line = "";
+      for (var i = 0; i < text.length; i++) {
+        var ch = text.charAt(i);
+        if (ch === "\n") {
+          outText += line + "\n";
+          line = "";
+        } else if (ch === "\r") {
+          line = "";
+        } else {
+          line += ch;
+        }
+      }
+      return outText + line;
+    }
+
     function appendText(text) {
       if (!text) return;
-      if (outEl.querySelector(".empty-hint")) outEl.textContent = "";
-      outEl.appendChild(document.createTextNode(text));
-      if (outEl.textContent.length > MAX_CHARS) {
-        outEl.textContent = outEl.textContent.slice(-Math.floor(MAX_CHARS * 0.7));
+      if (outEl.querySelector(".empty-hint")) {
+        buffer = "";
+        outEl.textContent = "";
       }
+      buffer = foldCarriageReturns(buffer, text);
+      if (buffer.length > MAX_CHARS) {
+        buffer = buffer.slice(-Math.floor(MAX_CHARS * 0.7));
+      }
+      outEl.textContent = buffer;
       outEl.scrollTop = outEl.scrollHeight;
     }
 
@@ -3557,9 +4883,9 @@
         phase: 1,
         title: "点一项就能放下",
         body: [
-          "例如先放一个导航或延时。每个块左边是入口，右边是出口；条件块会有 true / false 两个出口。",
+          "例如先放一个导航或延时。每个块上边是入口，下边是出口；条件块会有 true / false 两个出口。工具栏「↓ 上→下」可切成左→右，入口出口就换到左右两边。",
           "放错了：点中块后按 Delete 删除。起点块标题里会带 ★。",
-          "参数差不多的块不用重配：点中后 Ctrl+C 复制、Ctrl+V 粘贴，或 Ctrl+D 原地再生一个。副本带着参数，连线仍要自己拉。"
+          "参数差不多的块不用重配：点中后 Ctrl+C 复制、Ctrl+V 粘贴，或 Ctrl+D 原地再生一个。只复制一块时连线仍要自己拉。在空白处拖出矩形可框选多块，两端都在框里的连线会一起复制。"
         ],
         targetFn: firstPaletteItem,
         before: function (done) {
@@ -3571,8 +4897,8 @@
         phase: 1,
         title: "在画布上连成一条流程",
         body: [
-          "拖块改位置。从右侧小圆点按住，拉到下一块左侧小圆点，松开即连线。",
-          "点连线可选中，再按 Delete 断开。空白处拖动画布，Ctrl（⌘）+ 滚轮缩放，或用工具栏的 − ＋ 适应。"
+          "拖块改位置，会吸附到背景的网格点上（按住 Alt 拖可微调）。从出口小圆点按住，拉到下一块的入口小圆点，松开即连线。往回指的线会自动绕到图的外侧，画成虚线。",
+          "点连线可选中，再按 Delete 断开。点中一块时只有它的连线高亮，方便顺着看。在空白处按住拖出矩形可框选功能块和连线，再拖其中一块即可整组移动，右侧还能一键对齐、等距。Ctrl（⌘）+ 滚轮缩放，或用工具栏的 − ＋ 适应。"
         ],
         target: "#canvas-wrapper"
       },
@@ -3647,8 +4973,8 @@
         phase: 3,
         title: "新手请打开 Mock",
         body: [
-          "这个开关会启动本机 mock_rosbridge（9090/9091/9092）和机械臂 HTTP mock（http://127.0.0.1:18080/）。",
-          "没开 Mock 时，「启动」会去连配置文件里的真实机器人。不熟悉现场前请保持 Mock 打开。"
+          "这个开关按配置文件里的本机机器人（名字和端口）启动 mock_rosbridge，以及机械臂 HTTP mock（http://127.0.0.1:18080/）。端口已被占用时会弹窗提示，不会自动换端口，也不会改配置。",
+          "没开 Mock 时，「启动」会去连配置文件里的真实机器人。端口冲突时先把配置里的 port 改成空闲端口，再打开 Mock。"
         ],
         target: ".run-mock-switch",
         needRun: true,

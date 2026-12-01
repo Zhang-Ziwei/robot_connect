@@ -1,0 +1,7 @@
+{
+  "cmd_type": "ZL_CAN_PLACE",
+  "cmd_id": "zhongliang_can_place_001",
+  "params": {
+    "slot": "slot_2"
+  }
+}

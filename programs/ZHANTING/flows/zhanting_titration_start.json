@@ -1,0 +1,83 @@
+{
+  "id": "zhanting_titration_start",
+  "name": "滴定仪：下发并启动",
+  "description": "杯子已经放到滴定仪之后调用。不发初始化。展会配方号和批次号默认 0，位号 60 写 1 开始滴定。",
+  "version": 1,
+  "enabled": false,
+  "start": "tit_clear",
+  "context_vars": {
+    "titration_recipe": 0,
+    "titration_batch": 0
+  },
+  "nodes": [
+    {
+      "id": "tit_clear",
+      "type": "plc_write",
+      "label": "滴定仪：清空启动位",
+      "params": {
+        "device": "titration",
+        "point": "command",
+        "value": 0
+      },
+      "x": 80,
+      "y": 40
+    },
+    {
+      "id": "tit_recipe",
+      "type": "plc_write",
+      "label": "滴定仪：写配方号",
+      "params": {
+        "device": "titration",
+        "point": "recipe",
+        "value": "{{titration_recipe}}"
+      },
+      "x": 80,
+      "y": 150
+    },
+    {
+      "id": "tit_batch",
+      "type": "plc_write",
+      "label": "滴定仪：写批次号",
+      "params": {
+        "device": "titration",
+        "point": "batch",
+        "value": "{{titration_batch}}"
+      },
+      "x": 80,
+      "y": 260
+    },
+    {
+      "id": "tit_run",
+      "type": "plc_write",
+      "label": "滴定仪：启动滴定",
+      "params": {
+        "device": "titration",
+        "point": "command",
+        "value": 1
+      },
+      "x": 80,
+      "y": 370
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_tit_clear",
+      "source": "tit_clear",
+      "target": "tit_recipe",
+      "when": "success"
+    },
+    {
+      "id": "e_tit_recipe",
+      "source": "tit_recipe",
+      "target": "tit_batch",
+      "when": "success"
+    },
+    {
+      "id": "e_tit_batch",
+      "source": "tit_batch",
+      "target": "tit_run",
+      "when": "success"
+    }
+  ],
+  "role": "subflow"
+}

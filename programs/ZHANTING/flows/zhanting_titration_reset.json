@@ -1,0 +1,25 @@
+{
+  "id": "zhanting_titration_reset",
+  "name": "滴定仪：取瓶后复位",
+  "description": "机器人取走滴定杯之后调用。位号 60 写 0，设备从完成回到就绪。",
+  "version": 1,
+  "enabled": false,
+  "start": "tit_reset",
+  "context_vars": {},
+  "nodes": [
+    {
+      "id": "tit_reset",
+      "type": "plc_write",
+      "label": "滴定仪：完成后复位",
+      "params": {
+        "device": "titration",
+        "point": "command",
+        "value": 0
+      },
+      "x": 80,
+      "y": 80
+    }
+  ],
+  "edges": [],
+  "role": "subflow"
+}

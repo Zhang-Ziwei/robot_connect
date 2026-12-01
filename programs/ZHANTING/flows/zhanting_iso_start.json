@@ -1,0 +1,158 @@
+{
+  "id": "zhanting_iso_start",
+  "name": "定容仪：下发并启动",
+  "description": "瓶子已经放上定容仪之后调用。不发初始化。先清启动位，再写样品编号、棕色、容量、混匀次数和时长，最后把位号 60 写成 1。默认样品 1、棕色、100ml、不混匀，要改就改本图 context_vars，或在调用前写同名变量。",
+  "version": 1,
+  "enabled": false,
+  "start": "iso_clear",
+  "context_vars": {
+    "iso_sample": 1,
+    "iso_color": 1,
+    "iso_size": 100,
+    "iso_mix_count": 0,
+    "iso_mix_seconds": 0
+  },
+  "nodes": [
+    {
+      "id": "iso_clear",
+      "type": "plc_write",
+      "label": "定容仪：清空启动位",
+      "params": {
+        "device": "iso",
+        "point": "command",
+        "value": 0
+      },
+      "x": 80,
+      "y": 40
+    },
+    {
+      "id": "iso_sample",
+      "type": "plc_write",
+      "label": "定容仪：写样品编号",
+      "params": {
+        "device": "iso",
+        "point": "sample_no",
+        "value": "{{iso_sample}}"
+      },
+      "x": 80,
+      "y": 150
+    },
+    {
+      "id": "iso_color",
+      "type": "plc_write",
+      "label": "定容仪：写瓶子颜色（棕色）",
+      "params": {
+        "device": "iso",
+        "point": "bottle_color",
+        "value": "{{iso_color}}"
+      },
+      "x": 80,
+      "y": 260
+    },
+    {
+      "id": "iso_size",
+      "type": "plc_write",
+      "label": "定容仪：写瓶子规格",
+      "params": {
+        "device": "iso",
+        "point": "bottle_size",
+        "value": "{{iso_size}}"
+      },
+      "x": 80,
+      "y": 370
+    },
+    {
+      "id": "iso_mix_n",
+      "type": "plc_write",
+      "label": "定容仪：写混匀次数",
+      "params": {
+        "device": "iso",
+        "point": "mix_count",
+        "value": "{{iso_mix_count}}"
+      },
+      "x": 80,
+      "y": 480
+    },
+    {
+      "id": "iso_mix_s",
+      "type": "plc_write",
+      "label": "定容仪：写混匀时长",
+      "params": {
+        "device": "iso",
+        "point": "mix_seconds",
+        "value": "{{iso_mix_seconds}}"
+      },
+      "x": 80,
+      "y": 590
+    },
+    {
+      "id": "iso_touch",
+      "type": "plc_write",
+      "label": "定容仪：标记为外部操作",
+      "params": {
+        "device": "iso",
+        "point": "local_touch",
+        "value": 0
+      },
+      "x": 80,
+      "y": 700
+    },
+    {
+      "id": "iso_run",
+      "type": "plc_write",
+      "label": "定容仪：启动定容",
+      "params": {
+        "device": "iso",
+        "point": "command",
+        "value": 1
+      },
+      "x": 80,
+      "y": 810
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_iso_clear",
+      "source": "iso_clear",
+      "target": "iso_sample",
+      "when": "success"
+    },
+    {
+      "id": "e_iso_sample",
+      "source": "iso_sample",
+      "target": "iso_color",
+      "when": "success"
+    },
+    {
+      "id": "e_iso_color",
+      "source": "iso_color",
+      "target": "iso_size",
+      "when": "success"
+    },
+    {
+      "id": "e_iso_size",
+      "source": "iso_size",
+      "target": "iso_mix_n",
+      "when": "success"
+    },
+    {
+      "id": "e_iso_mix_n",
+      "source": "iso_mix_n",
+      "target": "iso_mix_s",
+      "when": "success"
+    },
+    {
+      "id": "e_iso_mix_s",
+      "source": "iso_mix_s",
+      "target": "iso_touch",
+      "when": "success"
+    },
+    {
+      "id": "e_iso_touch",
+      "source": "iso_touch",
+      "target": "iso_run",
+      "when": "success"
+    }
+  ],
+  "role": "subflow"
+}

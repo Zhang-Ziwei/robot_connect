@@ -15,24 +15,34 @@ from core.flow_engine import FlowContext
 
 from programs.CONST_FLOW.constants import (
     NavigationPose, ConstNavTolerance, ConstService, ConstTimeout, ConstTask,
+    RobotLiveStatus,
 )
 
 logger = get_error_logger()
 _LOG = "CONST_ROBOT"
 
 
-def nav_to(ctx: FlowContext, robot, pose_name: str, timeout: float) -> bool:
+def nav_to(
+    ctx: FlowContext,
+    robot,
+    pose_name: str,
+    timeout: float,
+    skip_if_at_pose: bool = True,
+) -> bool:
     waypoints = getattr(NavigationPose, pose_name, None)
     if not waypoints:
         logger.error(_LOG, f"未知点位 '{pose_name}'（请在编辑器「点位」里添加）")
         return False
     dryrun = bool(ctx.extra.get("dryrun"))
-    if not dryrun and is_robot_at_pose(
+    if skip_if_at_pose and not dryrun and is_robot_at_pose(
         robot, waypoints, ConstNavTolerance.DISTANCE, ConstNavTolerance.HEADING, timeout=3.0,
     ):
         logger.info(_LOG, f"已在 {pose_name}，跳过导航")
         ctx.set("last_nav_pose", pose_name)
         return True
+    adapter = ctx.extra.get("const_mqtt")
+    if adapter is not None:
+        adapter.set_status(RobotLiveStatus.MOVING)
     goal = build_navigation_goal(
         waypoints,
         distance_tolerance=ConstNavTolerance.DISTANCE,
@@ -96,8 +106,35 @@ def install_gauge(ctx: FlowContext, robot, pose: str, timeout: float):
     return call_task(ctx, robot, ConstTask.INSTALL_GAUGE, pose, {}, timeout)
 
 
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return False
+
+
+def normalize_task_extra(task: str, extra: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """拆表的 is_passed 必须是 JSON 布尔值。重插也要带上，不能只发 reinstall。"""
+    payload = dict(extra or {})
+    if task != ConstTask.UNINSTALL_GAUGE:
+        return payload
+    if "reinstall" in payload:
+        payload["reinstall"] = _as_bool(payload.get("reinstall"))
+    if "is_passed" in payload:
+        payload["is_passed"] = _as_bool(payload.get("is_passed"))
+    else:
+        payload["is_passed"] = False
+    return payload
+
+
 def uninstall_gauge(ctx: FlowContext, robot, pose: str, extra: Dict[str, Any], timeout: float):
-    return call_task(ctx, robot, ConstTask.UNINSTALL_GAUGE, pose, extra, timeout)
+    return call_task(
+        ctx, robot, ConstTask.UNINSTALL_GAUGE, pose,
+        normalize_task_extra(ConstTask.UNINSTALL_GAUGE, extra), timeout,
+    )
 
 
 def can_reinsert(return_params: Dict[str, Any]) -> bool:

@@ -17,7 +17,14 @@
               "box_num": 0,
               "component_type": "black_screw",
               "target": [
-                {"box_target_area": [0, 0, 0], "component_number": 1}
+                {
+                  "box_target_area": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "component_number": 1
+                }
               ]
             }
           ]
@@ -41,12 +48,17 @@
     },
     {
       "id": "next_piece",
-      "type": "kaiao_next_component",
+      "type": "list_get",
       "label": "取下一件零件",
       "params": {
-        "queue_var": "component_queue",
-        "index_var": "piece_index",
-        "has_piece_var": "has_piece"
+        "list": "component_queue",
+        "index": "piece_index",
+        "increment": true,
+        "expand": true,
+        "found_var": "has_piece",
+        "total_var": "piece_total",
+        "missing": "success",
+        "index_alias": "piece_idx"
       },
       "x": 620,
       "y": 40
@@ -61,6 +73,42 @@
       },
       "x": 900,
       "y": 40
+    },
+    {
+      "id": "chk_vla",
+      "type": "condition",
+      "label": "VLA 零件？",
+      "params": {
+        "var": "comp_type",
+        "op": "in",
+        "value": "{{vla_component_types}}"
+      },
+      "x": 900,
+      "y": 140
+    },
+    {
+      "id": "set_vla_nav",
+      "type": "set_variable",
+      "label": "取件点：VLA 零件车",
+      "params": {
+        "var": "pick_nav",
+        "op": "set",
+        "value": "component_car_vla"
+      },
+      "x": 680,
+      "y": 140
+    },
+    {
+      "id": "set_trad_nav",
+      "type": "set_variable",
+      "label": "取件点：传统零件车",
+      "params": {
+        "var": "pick_nav",
+        "op": "set",
+        "value": "component_car"
+      },
+      "x": 1120,
+      "y": 140
     },
     {
       "id": "step_nav_pick",
@@ -212,26 +260,155 @@
     }
   ],
   "edges": [
-    { "id": "e_wait", "source": "wait_cmd", "target": "bind_jobs", "when": "success" },
-    { "id": "e_wait_fail", "source": "wait_cmd", "target": "mark_failed", "when": "failure" },
-    { "id": "e_bind", "source": "bind_jobs", "target": "next_piece", "when": "success" },
-    { "id": "e_bind_fail", "source": "bind_jobs", "target": "mark_failed", "when": "failure" },
-    { "id": "e_next", "source": "next_piece", "target": "check_piece", "when": "success" },
-    { "id": "e_next_fail", "source": "next_piece", "target": "mark_failed", "when": "failure" },
-    { "id": "e_has", "source": "check_piece", "target": "step_nav_pick", "when": "true" },
-    { "id": "e_empty", "source": "check_piece", "target": "step_done", "when": "false" },
-    { "id": "e_step_nav_pick", "source": "step_nav_pick", "target": "nav_pick", "when": "default" },
-    { "id": "e_nav_pick", "source": "nav_pick", "target": "step_pick", "when": "success" },
-    { "id": "e_nav_pick_fail", "source": "nav_pick", "target": "mark_failed", "when": "failure" },
-    { "id": "e_step_pick", "source": "step_pick", "target": "pick_comp", "when": "default" },
-    { "id": "e_pick", "source": "pick_comp", "target": "step_nav_put", "when": "success" },
-    { "id": "e_pick_fail", "source": "pick_comp", "target": "mark_failed", "when": "failure" },
-    { "id": "e_step_nav_put", "source": "step_nav_put", "target": "nav_put", "when": "default" },
-    { "id": "e_nav_put", "source": "nav_put", "target": "step_put", "when": "success" },
-    { "id": "e_nav_put_fail", "source": "nav_put", "target": "mark_failed", "when": "failure" },
-    { "id": "e_step_put", "source": "step_put", "target": "put_comp", "when": "default" },
-    { "id": "e_put", "source": "put_comp", "target": "next_piece", "when": "success" },
-    { "id": "e_put_fail", "source": "put_comp", "target": "mark_failed", "when": "failure" },
-    { "id": "e_done", "source": "step_done", "target": "mark_done", "when": "default" }
+    {
+      "id": "e_wait",
+      "source": "wait_cmd",
+      "target": "bind_jobs",
+      "when": "success"
+    },
+    {
+      "id": "e_wait_fail",
+      "source": "wait_cmd",
+      "target": "mark_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_bind",
+      "source": "bind_jobs",
+      "target": "next_piece",
+      "when": "success"
+    },
+    {
+      "id": "e_bind_fail",
+      "source": "bind_jobs",
+      "target": "mark_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_next_to_idx",
+      "source": "next_piece",
+      "target": "check_piece",
+      "when": "success"
+    },
+    {
+      "id": "e_next_fail",
+      "source": "next_piece",
+      "target": "mark_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_has",
+      "source": "check_piece",
+      "target": "chk_vla",
+      "when": "true"
+    },
+    {
+      "id": "e_vla",
+      "source": "chk_vla",
+      "target": "set_vla_nav",
+      "when": "true"
+    },
+    {
+      "id": "e_trad",
+      "source": "chk_vla",
+      "target": "set_trad_nav",
+      "when": "false"
+    },
+    {
+      "id": "e_vla_nav",
+      "source": "set_vla_nav",
+      "target": "step_nav_pick",
+      "when": "default"
+    },
+    {
+      "id": "e_trad_nav",
+      "source": "set_trad_nav",
+      "target": "step_nav_pick",
+      "when": "default"
+    },
+    {
+      "id": "e_empty",
+      "source": "check_piece",
+      "target": "step_done",
+      "when": "false"
+    },
+    {
+      "id": "e_step_nav_pick",
+      "source": "step_nav_pick",
+      "target": "nav_pick",
+      "when": "default"
+    },
+    {
+      "id": "e_nav_pick",
+      "source": "nav_pick",
+      "target": "step_pick",
+      "when": "success"
+    },
+    {
+      "id": "e_nav_pick_fail",
+      "source": "nav_pick",
+      "target": "mark_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_step_pick",
+      "source": "step_pick",
+      "target": "pick_comp",
+      "when": "default"
+    },
+    {
+      "id": "e_pick",
+      "source": "pick_comp",
+      "target": "step_nav_put",
+      "when": "success"
+    },
+    {
+      "id": "e_pick_fail",
+      "source": "pick_comp",
+      "target": "mark_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_step_nav_put",
+      "source": "step_nav_put",
+      "target": "nav_put",
+      "when": "default"
+    },
+    {
+      "id": "e_nav_put",
+      "source": "nav_put",
+      "target": "step_put",
+      "when": "success"
+    },
+    {
+      "id": "e_nav_put_fail",
+      "source": "nav_put",
+      "target": "mark_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_step_put",
+      "source": "step_put",
+      "target": "put_comp",
+      "when": "default"
+    },
+    {
+      "id": "e_put",
+      "source": "put_comp",
+      "target": "next_piece",
+      "when": "success"
+    },
+    {
+      "id": "e_put_fail",
+      "source": "put_comp",
+      "target": "mark_failed",
+      "when": "failure"
+    },
+    {
+      "id": "e_done",
+      "source": "step_done",
+      "target": "mark_done",
+      "when": "default"
+    }
   ]
 }

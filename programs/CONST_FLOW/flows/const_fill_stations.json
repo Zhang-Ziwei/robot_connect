@@ -1,0 +1,137 @@
+{
+  "id": "const_fill_stations",
+  "name": "把表装上空工位",
+  "description": "检定系统空闲时逐个选工位装表（装表细节在 const_install_station）。没有空工位或装不上时：本轮已装上表就结束去检定；一块都没装上且箱里还有表就等工位空出来；箱里也没表了就结束去下料。",
+  "role": "subflow",
+  "enabled": false,
+  "start": "n_wait_idle",
+  "layout": {
+    "direction": "TB"
+  },
+  "context_vars": {},
+  "var_scope": {
+    "installed_stations": "protected",
+    "remaining": "protected"
+  },
+  "nodes": [
+    {
+      "id": "n_wait_idle",
+      "type": "const_wait_calsys",
+      "label": "等待检定系统空闲",
+      "params": {
+        "want": "idle",
+        "timeout": 0
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "n_pick_st",
+      "type": "const_pick_station",
+      "label": "选待装表工位",
+      "params": {},
+      "x": 40,
+      "y": 160
+    },
+    {
+      "id": "n_install",
+      "type": "sub_flow",
+      "label": "装表并等识别/检漏",
+      "params": {
+        "flow": "const_install_station"
+      },
+      "x": 40,
+      "y": 280
+    },
+    {
+      "id": "n_has_inst",
+      "type": "condition",
+      "label": "本轮已装上工位?",
+      "params": {
+        "var": "installed_stations",
+        "op": "truthy",
+        "value": ""
+      },
+      "x": 280,
+      "y": 400
+    },
+    {
+      "id": "n_remain_wait",
+      "type": "condition",
+      "label": "还有表没放?",
+      "params": {
+        "var": "remaining",
+        "op": ">",
+        "value": 0
+      },
+      "x": 520,
+      "y": 520
+    },
+    {
+      "id": "n_st_delay",
+      "type": "delay",
+      "label": "等工位空出来",
+      "params": {
+        "seconds": 5
+      },
+      "x": 520,
+      "y": 640
+    }
+  ],
+  "edges": [
+    {
+      "id": "e16",
+      "source": "n_wait_idle",
+      "target": "n_pick_st",
+      "when": "success"
+    },
+    {
+      "id": "e16b",
+      "source": "n_wait_idle",
+      "target": "n_st_delay",
+      "when": "failure"
+    },
+    {
+      "id": "e17",
+      "source": "n_pick_st",
+      "target": "n_install",
+      "when": "success"
+    },
+    {
+      "id": "e18",
+      "source": "n_pick_st",
+      "target": "n_has_inst",
+      "when": "failure"
+    },
+    {
+      "id": "e19",
+      "source": "n_install",
+      "target": "n_pick_st",
+      "when": "success"
+    },
+    {
+      "id": "e20",
+      "source": "n_install",
+      "target": "n_has_inst",
+      "when": "failure"
+    },
+    {
+      "id": "e22",
+      "source": "n_has_inst",
+      "target": "n_remain_wait",
+      "when": "false"
+    },
+    {
+      "id": "e23",
+      "source": "n_remain_wait",
+      "target": "n_st_delay",
+      "when": "true"
+    },
+    {
+      "id": "e25",
+      "source": "n_st_delay",
+      "target": "n_wait_idle",
+      "when": "default"
+    }
+  ]
+}

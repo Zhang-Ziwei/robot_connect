@@ -1,0 +1,291 @@
+{
+  "id": "const_reinstall_all",
+  "name": "全部工位重装",
+  "description": "检定泄漏后，按 installed_stations 逐个工位导航、以重插参数拆表、再装一次表。拆一次、装一次分别走 const_uninstall_once / const_install_once。装表结果不是通过时中止本流程，外层等人工复位后整段重试。不改已装清单。",
+  "role": "subflow",
+  "enabled": false,
+  "start": "reset_cursor",
+  "layout": {
+    "direction": "TB"
+  },
+  "context_vars": {},
+  "nodes": [
+    {
+      "id": "reset_cursor",
+      "type": "set_variable",
+      "label": "工位游标清零",
+      "params": {
+        "var": "station_cursor",
+        "op": "set",
+        "value": 0
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "take",
+      "type": "const_next_installed",
+      "label": "取下一个已装工位",
+      "params": {
+        "index_var": "station_cursor",
+        "extra_mode": "reinstall",
+        "clear_when_done": false
+      },
+      "x": 40,
+      "y": 160
+    },
+    {
+      "id": "chk_more",
+      "type": "condition",
+      "label": "还有已装工位吗？",
+      "params": {
+        "var": "has_next_station",
+        "op": "truthy",
+        "value": ""
+      },
+      "x": 40,
+      "y": 280
+    },
+    {
+      "id": "done",
+      "type": "noop",
+      "label": "重装结束",
+      "params": {},
+      "x": 520,
+      "y": 400
+    },
+    {
+      "id": "nav",
+      "type": "navigate",
+      "label": "导航到工位",
+      "params": {
+        "pose": "{{station_pose}}",
+        "skip_if_at_pose": true,
+        "timeout": 180
+      },
+      "x": 40,
+      "y": 400
+    },
+    {
+      "id": "wait_nav",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
+      "params": {
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
+      },
+      "x": 280,
+      "y": 400
+    },
+    {
+      "id": "do_un",
+      "type": "sub_flow",
+      "label": "拆一次表（重插）",
+      "params": {
+        "flow": "const_uninstall_once"
+      },
+      "x": 40,
+      "y": 520
+    },
+    {
+      "id": "chk_un_human",
+      "type": "condition",
+      "label": "拆表要人工吗？",
+      "params": {
+        "var": "uninstall_result",
+        "op": "==",
+        "value": "human"
+      },
+      "x": 40,
+      "y": 640
+    },
+    {
+      "id": "human_un",
+      "type": "const_call_human",
+      "label": "呼叫人工并等待处理",
+      "params": {
+        "reason": "gauge_dropped"
+      },
+      "x": 40,
+      "y": 760
+    },
+    {
+      "id": "do_install",
+      "type": "sub_flow",
+      "label": "装一次表",
+      "params": {
+        "flow": "const_install_once"
+      },
+      "x": 40,
+      "y": 880
+    },
+    {
+      "id": "chk_ok",
+      "type": "condition",
+      "label": "装表通过了吗？",
+      "params": {
+        "var": "install_result",
+        "op": "==",
+        "value": "ok"
+      },
+      "x": 40,
+      "y": 1000
+    },
+    {
+      "id": "bump",
+      "type": "set_variable",
+      "label": "下一工位",
+      "params": {
+        "var": "station_cursor",
+        "op": "add",
+        "value": 1
+      },
+      "x": 280,
+      "y": 1000
+    },
+    {
+      "id": "chk_in_human",
+      "type": "condition",
+      "label": "装表要人工吗？",
+      "params": {
+        "var": "install_result",
+        "op": "==",
+        "value": "human"
+      },
+      "x": 280,
+      "y": 1120
+    },
+    {
+      "id": "human_in",
+      "type": "const_call_human",
+      "label": "呼叫人工并等待处理",
+      "params": {
+        "reason": "gauge_dropped"
+      },
+      "x": 280,
+      "y": 1240
+    },
+    {
+      "id": "abort",
+      "type": "fail_flow",
+      "label": "重装未通过，交给外层",
+      "params": {
+        "message": "泄漏后重装未通过，中止本段，外层等人工复位后重试",
+        "scope": "graph"
+      },
+      "x": 280,
+      "y": 1360
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "reset_cursor",
+      "target": "take",
+      "when": "default"
+    },
+    {
+      "id": "e2",
+      "source": "take",
+      "target": "chk_more",
+      "when": "default"
+    },
+    {
+      "id": "e3",
+      "source": "chk_more",
+      "target": "nav",
+      "when": "true"
+    },
+    {
+      "id": "e4",
+      "source": "chk_more",
+      "target": "done",
+      "when": "false"
+    },
+    {
+      "id": "e5",
+      "source": "nav",
+      "target": "do_un",
+      "when": "success"
+    },
+    {
+      "id": "e6",
+      "source": "nav",
+      "target": "wait_nav",
+      "when": "failure"
+    },
+    {
+      "id": "e7",
+      "source": "wait_nav",
+      "target": "nav",
+      "when": "success"
+    },
+    {
+      "id": "e8",
+      "source": "do_un",
+      "target": "chk_un_human",
+      "when": "success"
+    },
+    {
+      "id": "e9",
+      "source": "chk_un_human",
+      "target": "human_un",
+      "when": "true"
+    },
+    {
+      "id": "e10",
+      "source": "human_un",
+      "target": "do_install",
+      "when": "default"
+    },
+    {
+      "id": "e11",
+      "source": "chk_un_human",
+      "target": "do_install",
+      "when": "false"
+    },
+    {
+      "id": "e12",
+      "source": "do_install",
+      "target": "chk_ok",
+      "when": "success"
+    },
+    {
+      "id": "e13",
+      "source": "chk_ok",
+      "target": "bump",
+      "when": "true"
+    },
+    {
+      "id": "e14",
+      "source": "bump",
+      "target": "take",
+      "when": "default"
+    },
+    {
+      "id": "e15",
+      "source": "chk_ok",
+      "target": "chk_in_human",
+      "when": "false"
+    },
+    {
+      "id": "e16",
+      "source": "chk_in_human",
+      "target": "human_in",
+      "when": "true"
+    },
+    {
+      "id": "e17",
+      "source": "human_in",
+      "target": "abort",
+      "when": "default"
+    },
+    {
+      "id": "e18",
+      "source": "chk_in_human",
+      "target": "abort",
+      "when": "false"
+    }
+  ]
+}

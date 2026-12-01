@@ -1,0 +1,67 @@
+{
+  "id": "zhongliang_pick_a",
+  "name": "A点取瓶",
+  "description": "导航到 A 点，把指定瓶子抓到后部暂存区。带色块的瓶子停在抓取结束，不记入暂存；其余瓶子记入后部暂存区，供之后的放置轮使用。",
+  "version": 1,
+  "enabled": false,
+  "role": "subflow",
+  "start": "nav_a",
+  "nodes": [
+    {
+      "id": "nav_a",
+      "type": "navigate",
+      "label": "导航：到 A 点",
+      "params": {"pose": "{{a_pose}}", "skip_if_at_pose": true, "timeout": 180},
+      "x": 80,
+      "y": 40
+    },
+    {
+      "id": "grab",
+      "type": "send_operation",
+      "label": "操作：抓取指定瓶子到后部暂存区",
+      "params": {
+        "call_type": "action",
+        "task": "grab_to_rear",
+        "area": "{{a_pose}}",
+        "extra_params": {
+          "bottle_id": "{{bottle_id}}",
+          "volume_ml": "{{volume_ml}}",
+          "has_color_block": "{{has_color_block}}"
+        },
+        "timeout": 1200
+      },
+      "x": 80,
+      "y": 180
+    },
+    {
+      "id": "colored",
+      "type": "condition",
+      "label": "带色块瓶子",
+      "params": {"var": "has_color_block", "op": "truthy"},
+      "x": 80,
+      "y": 340
+    },
+    {
+      "id": "record",
+      "type": "rear_buffer",
+      "label": "记录：放置在后部暂存区",
+      "params": {"action": "record"},
+      "x": 300,
+      "y": 480
+    },
+    {
+      "id": "grabbed",
+      "type": "update_step",
+      "label": "状态机：抓取结束（手中瓶子，抓取成功或失败）",
+      "params": {"step": "抓取结束", "message": "手中瓶子，抓取成功或失败"},
+      "x": 80,
+      "y": 480
+    }
+  ],
+  "edges": [
+    {"id": "e_nav", "source": "nav_a", "target": "grab", "when": "success"},
+    {"id": "e_grab", "source": "grab", "target": "colored", "when": "success"},
+    {"id": "e_color_yes", "source": "colored", "target": "grabbed", "when": "true"},
+    {"id": "e_color_no", "source": "colored", "target": "record", "when": "false"}
+  ]
+}

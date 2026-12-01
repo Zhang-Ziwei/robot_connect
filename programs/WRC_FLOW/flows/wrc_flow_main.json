@@ -90,10 +90,11 @@
     },
     {
       "id": "a_abort_pick",
-      "type": "abort_flow",
+      "type": "fail_flow",
       "label": "分拣失败，结束整个流程",
       "params": {
-        "message": "分拣零件失败，流程结束"
+        "message": "分拣零件失败，流程结束",
+        "scope": "run"
       },
       "x": 500,
       "y": 200
@@ -111,15 +112,18 @@
     },
     {
       "id": "a4_find_slot",
-      "type": "find_slot",
+      "type": "list_get",
       "label": "在P3查找空箱子槽位",
       "params": {
-        "slots": [
+        "list": [
           "P3_1",
           "P3_2"
         ],
-        "want_state": "EMPTY",
-        "output_var": "p3_n"
+        "match_var": "{{item}}_state",
+        "match_value": "EMPTY",
+        "into": "p3_n",
+        "found_var": "",
+        "missing": "failure"
       },
       "x": 940,
       "y": 200
@@ -513,15 +517,18 @@
     },
     {
       "id": "a22_find_nobox_slot",
-      "type": "find_slot",
+      "type": "list_get",
       "label": "在P3查找无箱槽位（接收空箱）",
       "params": {
-        "slots": [
+        "list": [
           "P3_1",
           "P3_2"
         ],
-        "want_state": "NO_BOX",
-        "output_var": "p3_k"
+        "match_var": "{{item}}_state",
+        "match_value": "NO_BOX",
+        "into": "p3_k",
+        "found_var": "",
+        "missing": "failure"
       },
       "x": 940,
       "y": 1180

@@ -1,0 +1,370 @@
+{
+  "id": "zhanting_dual",
+  "name": "展厅双机台：左侧定容滴定，右侧分液检测",
+  "description": "左侧机器人 A，右侧机器人 B。上料后同时做左侧预备动作，以及开盖、倒液、把试剂瓶放到右侧机器人前。开盖取料完成立刻开始右侧机台，不等预备动作。左侧机台要等开盖取料完成和预备动作都成功，可以和右侧机台重叠。两侧都完成才结束。",
+  "enabled": true,
+  "start": "begin",
+  "layout": {
+    "direction": "TB"
+  },
+  "context_vars": {
+    "robot_id": "robot_a"
+  },
+  "version": 1,
+  "var_scope": {
+    "open_pick_done": "protected",
+    "open_pick_failed": "protected",
+    "robot_id": "protected"
+  },
+  "nodes": [
+    {
+      "id": "begin",
+      "type": "wait_for_command",
+      "label": "流程开始",
+      "params": {
+        "event_name": "PROCESS_BEGINS",
+        "dryrun_params": {}
+      },
+      "x": 280,
+      "y": 40
+    },
+    {
+      "id": "loaded",
+      "type": "wait_for_command",
+      "label": "人工：上料完成确认",
+      "params": {
+        "event_name": "ZHANTING_LOADED",
+        "dryrun_params": {}
+      },
+      "x": 280,
+      "y": 160
+    },
+    {
+      "id": "split",
+      "type": "parallel",
+      "label": "并行：左侧开始／试剂瓶放到右侧机器人前，右侧开始",
+      "params": {
+        "branches": [
+          "send_operation_2",
+          "open_pour"
+        ]
+      },
+      "x": 280,
+      "y": 280
+    },
+    {
+      "id": "open_pour",
+      "type": "sub_flow",
+      "label": "开盖并倒液",
+      "params": {
+        "flow": "zhanting_open_and_pour"
+      },
+      "x": 760,
+      "y": 400
+    },
+    {
+      "id": "left",
+      "type": "sub_flow",
+      "label": "左侧机台",
+      "params": {
+        "flow": "zhanting_left"
+      },
+      "x": 40,
+      "y": 640
+    },
+    {
+      "id": "right",
+      "type": "sub_flow",
+      "label": "右侧机台",
+      "params": {
+        "flow": "zhanting_right"
+      },
+      "x": 760,
+      "y": 520
+    },
+    {
+      "id": "join",
+      "type": "noop",
+      "label": "左右机台都完成",
+      "params": {
+        "join": "all"
+      },
+      "x": 280,
+      "y": 880
+    },
+    {
+      "id": "end",
+      "type": "update_step",
+      "label": "流程结束",
+      "params": {
+        "step": "完成",
+        "robot_id": "robot_a",
+        "message": "展厅双机台本轮完成"
+      },
+      "x": 280,
+      "y": 1000
+    },
+    {
+      "id": "send_operation_2",
+      "type": "send_operation",
+      "label": "左侧机器人预备动作",
+      "params": {
+        "call_type": "action",
+        "timeout": 1200,
+        "service": "robot_task",
+        "task": "left_robot_prepare",
+        "robot_id": "robot_a"
+      },
+      "x": 40,
+      "y": 400
+    },
+    {
+      "id": "wait_left",
+      "type": "condition",
+      "label": "开盖取料完成了吗",
+      "params": {
+        "var": "open_pick_done",
+        "op": "truthy",
+        "value": ""
+      },
+      "x": 40,
+      "y": 520
+    },
+    {
+      "id": "see_open_fail",
+      "type": "condition",
+      "label": "开盖失败了吗",
+      "params": {
+        "var": "open_pick_failed",
+        "op": "truthy",
+        "value": ""
+      },
+      "x": 280,
+      "y": 640
+    },
+    {
+      "id": "pause_open",
+      "type": "delay",
+      "label": "稍等再看开盖是否完成",
+      "params": {
+        "seconds": 0.2
+      },
+      "x": 520,
+      "y": 640
+    },
+    {
+      "id": "fail_left",
+      "type": "fail_flow",
+      "label": "开盖未完成，左侧不开始",
+      "params": {
+        "message": "开盖或倒液失败，左侧机台不开始"
+      },
+      "x": 280,
+      "y": 760
+    },
+    {
+      "id": "plc_handshake_2",
+      "type": "plc_handshake",
+      "label": "PLC：关盖启动并等完成",
+      "params": {
+        "command": "close_start",
+        "state": "close_state",
+        "ready_value": 1,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 3
+      },
+      "x": 1140,
+      "y": 540
+    },
+    {
+      "id": "plc_handshake_3",
+      "type": "plc_handshake",
+      "label": "PLC：关盖取料完成",
+      "params": {
+        "command": "close_finish",
+        "state": "close_state",
+        "ready_value": 3,
+        "timeout": 120,
+        "reset_after": true,
+        "pulse_seconds": 0.2
+      },
+      "x": 1140,
+      "y": 640
+    },
+    {
+      "id": "plc_handshake_4",
+      "type": "plc_handshake",
+      "label": "PLC：开盖取料完成",
+      "params": {
+        "command": "open_finish",
+        "state": "open_state",
+        "ready_value": 3,
+        "timeout": 120,
+        "reset_after": true,
+        "pulse_seconds": 0.2
+      },
+      "x": 1180,
+      "y": 380
+    },
+    {
+      "id": "sub_flow_5",
+      "type": "sub_flow",
+      "label": "开盖并倒液",
+      "params": {
+        "flow": "zhanting_open_and_pour"
+      },
+      "x": 1260,
+      "y": 80
+    },
+    {
+      "id": "plc_handshake_1",
+      "type": "plc_handshake",
+      "label": "PLC：开盖启动并等完成",
+      "params": {
+        "command": "open_start",
+        "state": "open_state",
+        "ready_value": 1,
+        "timeout": 120,
+        "reset_after": true,
+        "done_value": 3
+      },
+      "x": 1180,
+      "y": 260
+    },
+    {
+      "id": "send_operation_1",
+      "type": "send_operation",
+      "label": "左侧机器人预备动作",
+      "params": {
+        "call_type": "action",
+        "timeout": 1200,
+        "service": "robot_task",
+        "task": "left_robot_prepare",
+        "robot_id": "robot_a"
+      },
+      "x": 780,
+      "y": 80
+    },
+    {
+      "id": "sub_flow_2",
+      "type": "sub_flow",
+      "label": "左侧机台",
+      "params": {
+        "flow": "zhanting_left"
+      },
+      "x": 780,
+      "y": 200
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_left_join",
+      "source": "left",
+      "target": "join",
+      "when": "success"
+    },
+    {
+      "id": "e_end",
+      "source": "join",
+      "target": "end",
+      "when": "default"
+    },
+    {
+      "id": "e_1794476905961",
+      "source": "loaded",
+      "target": "split",
+      "when": "success"
+    },
+    {
+      "id": "e_1794477332961",
+      "source": "split",
+      "target": "send_operation_2",
+      "when": "branch"
+    },
+    {
+      "id": "e_prepare_wait",
+      "source": "send_operation_2",
+      "target": "wait_left",
+      "when": "success"
+    },
+    {
+      "id": "e_wait_left_yes",
+      "source": "wait_left",
+      "target": "left",
+      "when": "true"
+    },
+    {
+      "id": "e_wait_left_no",
+      "source": "wait_left",
+      "target": "see_open_fail",
+      "when": "false"
+    },
+    {
+      "id": "e_open_fail_yes",
+      "source": "see_open_fail",
+      "target": "fail_left",
+      "when": "true"
+    },
+    {
+      "id": "e_open_fail_no",
+      "source": "see_open_fail",
+      "target": "pause_open",
+      "when": "false"
+    },
+    {
+      "id": "e_pause_recheck",
+      "source": "pause_open",
+      "target": "wait_left",
+      "when": "success"
+    },
+    {
+      "id": "e_par_split_open_pour",
+      "source": "split",
+      "target": "open_pour",
+      "when": "branch"
+    },
+    {
+      "id": "e_open_pour_right",
+      "source": "open_pour",
+      "target": "right",
+      "when": "success"
+    },
+    {
+      "id": "e_1794722848502",
+      "source": "plc_handshake_2",
+      "target": "plc_handshake_3",
+      "when": "success"
+    },
+    {
+      "id": "e_1794730492045",
+      "source": "plc_handshake_1",
+      "target": "plc_handshake_4",
+      "when": "success"
+    },
+    {
+      "id": "e_1794825798600",
+      "source": "plc_handshake_4",
+      "target": "plc_handshake_2",
+      "when": "success"
+    },
+    {
+      "id": "e_1794881685872",
+      "source": "send_operation_1",
+      "target": "sub_flow_2",
+      "when": "success"
+    },
+    {
+      "id": "e_1795075264886",
+      "source": "begin",
+      "target": "loaded",
+      "when": "success"
+    },
+    {
+      "id": "e_1795075492279",
+      "source": "right",
+      "target": "join",
+      "when": "success"
+    }
+  ]
+}

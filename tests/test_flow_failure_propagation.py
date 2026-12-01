@@ -199,3 +199,53 @@ def test_sub_flow_failure_propagates_with_trace():
     assert not result.success
     assert "after" not in log
     assert "s2" in {r.node_id for r in result.trace if r.status == "failure"}
+
+
+# ── 停止时不能报成失败 ─────────────────────────────────────────────────────
+# 被停止的动作节点返回失败，子流程 / 并行支路被停止时上层看到的也是一次失败。
+# 项目按 status 区分「人为停止」和「故障」（ConST 只在非 stopped 时置任务错误），
+# 报成 failed 会把一次「流程结束」记成故障。
+
+import threading  # noqa: E402
+
+
+def _stop_on(node_id, stop):
+    def handler(node, ctx):  # noqa: ARG001
+        if node.id == node_id:
+            stop.set()
+            return False      # 动作被打断时的真实表现
+        return True
+    return handler
+
+
+def test_stopped_action_without_failure_edge_reports_stopped():
+    stop = threading.Event()
+    engine = FlowEngine(_chain(), handlers={"op": _stop_on("b", stop)}, stop_event=stop)
+    result = engine.run()
+    assert result.status == "stopped", result.message
+
+
+def test_stop_inside_sub_flow_reports_stopped():
+    stop = threading.Event()
+    graph = {
+        "start": "call",
+        "nodes": [{"id": "call", "type": "sub_flow", "params": {"flow": "sub"}},
+                  {"id": "after", "type": "op", "params": {}}],
+        "edges": [{"source": "call", "target": "after", "when": "success"}],
+    }
+    engine = FlowEngine(graph, handlers={"op": _stop_on("b", stop)}, stop_event=stop,
+                        flow_loader=lambda fid: _chain() if fid == "sub" else None)
+    result = engine.run()
+    assert result.status == "stopped", result.message
+
+
+def test_stop_inside_parallel_branch_reports_stopped():
+    stop = threading.Event()
+    engine = FlowEngine(_parallel(), handlers={"op": _stop_on("a2", stop)}, stop_event=stop)
+    result = engine.run()
+    assert result.status == "stopped", result.message
+
+
+def test_real_failure_without_stop_still_reports_failed():
+    result, _ = _run(_chain(), fail="b")
+    assert result.status == "failed"

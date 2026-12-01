@@ -89,8 +89,11 @@ Python 函数，只是从"写死的调用顺序"变成了"按需注册、按图�
 | 类型 | 参数（`params`） | 出边 `when` | 说明 |
 |---|---|---|---|
 | `noop` | 无 | `default` | 空节点/占位（常用作多路分支的汇合点） |
-| `set_variable` | `{var, op, value}` | `default` | 设置一个上下文变量；`var`/`value` 均支持 `{{tpl}}`。`op` 默认 `set`（赋值），另有 `add`/`sub` 在原值上加减——图上做重试计数这类循环要用它，不填 `op` 的旧流程图行为不变 |
-| `delay` | `{seconds}` | `default` | 延时（可被暂停/停止打断） |
+| `set_variable` | `{var, op, value, min, max}` | `default` | 设置一个上下文变量；`var`/`value` 均支持 `{{tpl}}`。`op` 默认 `set`（赋值），另有 `add`/`sub` 在原值上加减。变量还没写过时加减按 0 算。`min`/`max` 只限制数字结果，留空不限制 |
+| `delay` | `{seconds, skip_in_dryrun}` | `default` | 延时（可被暂停/停止打断）。`skip_in_dryrun` 为真时演练不等待，真机仍等待 |
+| `get_field` | `{source, paths, cast, default, var}` | `default` | 从对象或流程变量取值。`paths` 逗号分隔，用第一个非空值。`cast` 为 `raw`/`bool`/`int`/`float`/`str` |
+| `list_get` | `{list, filter_field, filter_value, exclude_field, exclude_value, match_var, match_value, index, increment, into, expand, found_var, total_var, assign, missing, index_alias}` | `success` / `failure` | 按条件或序号取列表一项。`match_var` 里的 `{{item}}` 换成当前项后再读这个流程变量。`missing` 默认 `success`，写成 `failure` 时找不到走失败出口。数字和数字字符串视为相等 |
+| `list_update` | `{list, action, value, match_field, match_value, set_field, set_value, missing}` | `success` / `failure` | 改一个列表变量。`action`：`append`、`append_unique`、`update`、`delete`、`clear`。改或删时没有匹配项默认失败 |
 | `condition` | `{var, op, value}` | `true` / `false` | 条件分支，`op` 支持 `== != > < >= <= in not_in truthy falsy` |
 | `parallel` | `{branches, join, timeout}` | `success` / `failure` | 并行执行多条子链路；`join`: `all`（默认，全部完成才算成功）/`any` |
 | `wait_for_command` | `{event_name, var_prefix, timeout, dryrun_params}` | `success` / `failure` | 阻塞等待外部信号（配合 `SignalBus`），超时或收到信号才继续。命令 params **原样**写入上下文（含嵌套 dict，可用 `{{box_initial_area.shelf_type}}`），同时再写一份 `{前缀}_{键}`；整包另存 `{前缀}_payload` / `cmd_payload`。`dryrun_params` 是演练时自动打进来的示例入参，可在编辑器弹窗里改。 |
@@ -178,6 +181,13 @@ def build_handler_registry(robots, task_state_machine, get_robot=None, conveyor=
   `message` 里带上该节点的标签。要让失败被当成正常收尾，就显式接一条
   `failure` 边到收尾节点。
 - `condition` 判否且没连 `false` 出边 —— 正常结束。false 是分支结果不是故障。
+- 走到「流程失败」（`fail_flow`）—— 范围默认 `graph`：本张图以 `failed` 结束，`message` 是「标签：失败原因」。
+  它是终点，不能连出边。要表达"等不到 / 状态不对就判失败"，用 `condition` 把 false
+  分支接到它，不要拿空 task 的操作节点之类顶替。在子流程里时，上层「调用子流程」节点
+  随之失败，上层接了 `failure` 分支就能接住；放在并行支路里时，让这条支路另有一条路
+  （比如 `condition` 判真）通到汇合点，否则图上不存在汇合点，其他支路会各自跑到底。
+  范围选 `run` 时结束整次运行：其它支路在下一块之前停下，父图的失败分支接不住，
+  流程结果里的原因就是参数中的失败原因。正在执行的机器人动作会做完。
 
 `parallel` 的每条支路按同样规则判定，支路结果再按 `join` 汇总：`all` 要求
 每条支路都抵达汇合点，`any` 只要有一条抵达。支路里的 `condition` 判否、
@@ -192,6 +202,24 @@ false 分支也接到汇合点。
 ```python
 failed = [r.node_id for r in result.trace if r.status == "failure" and r.type != "condition"]
 ```
+
+## 停止与系统重置
+
+两种停止的范围不同：
+
+- **`stop_event`**（项目的「流程结束」）：引擎在下一个节点执行前退出，**正在执行的节点会做完**。
+- **系统重置**（`RESET_SYSTEM`）：不经过项目的 `stop_event`，引擎自己就会在下一个节点前停下，
+  `status == "stopped"`。正在执行的节点也会立刻失败返回：action 先向机器人发 cancel，service、
+  通用 HTTP、PLC 等待直接放弃等待。这些都做在底层（`infrastructure/system_interrupt.py`），
+  项目写的 handler 只要调用的是 `send_action` / `send_task_action` / `send_navigation_action` /
+  `send_service_request_task`、通用 HTTP 或 PLC 节点，就自动受这个保护，不需要传任何参数。
+
+停止发生在子流程或并行支路里时，结果仍是 `stopped`，不会因为「子流程节点失败、
+没接失败分支」被报成 `failed`；被停止的动作节点返回失败时同理。项目可以放心地按
+`status == "stopped"` 区分人为停止和故障。
+
+项目自己写的长时间阻塞（例如自定义的轮询循环）若也要能被重置打断，用
+`system_interrupt.token()` 的 `is_set()` / `wait()` 替代 `time.sleep`。
 
 ## 变量与上下文（FlowContext）
 

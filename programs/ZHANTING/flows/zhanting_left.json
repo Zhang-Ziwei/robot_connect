@@ -1,0 +1,116 @@
+{
+  "id": "zhanting_left",
+  "name": "左侧机台：滴定、定容、取瓶",
+  "description": "左侧机器人 A。先做滴定操作，得到一只烧杯和一只滴定瓶。先放烧杯并启动定容，再放滴定瓶并启动滴定。两台同时跑，哪台先完成就先取哪一瓶，取走后复位该仪器，再等另一台。",
+  "version": 1,
+  "enabled": false,
+  "start": "titrate",
+  "context_vars": {},
+  "role": "subflow",
+  "nodes": [
+    {
+      "id": "titrate",
+      "type": "send_operation",
+      "label": "操作：滴定，得到烧杯和滴定瓶",
+      "params": {
+        "robot_id": "robot_a",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "titration",
+        "timeout": 1200
+      },
+      "x": 80,
+      "y": 40
+    },
+    {
+      "id": "pick_titrator",
+      "type": "send_operation",
+      "label": "操作：烧杯放入定容仪",
+      "params": {
+        "robot_id": "robot_a",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pick_titrator",
+        "timeout": 1200
+      },
+      "x": 80,
+      "y": 180
+    },
+    {
+      "id": "start_iso",
+      "type": "sub_flow",
+      "label": "定容仪开始定容",
+      "params": {
+        "flow": "zhanting_iso_start"
+      },
+      "x": 80,
+      "y": 320
+    },
+    {
+      "id": "pick_beaker",
+      "type": "send_operation",
+      "label": "操作：滴定瓶放入滴定仪",
+      "params": {
+        "robot_id": "robot_a",
+        "call_type": "action",
+        "service": "robot_task",
+        "task": "pick_beaker",
+        "timeout": 1200
+      },
+      "x": 80,
+      "y": 460
+    },
+    {
+      "id": "start_tit",
+      "type": "sub_flow",
+      "label": "滴定仪开始滴定",
+      "params": {
+        "flow": "zhanting_titration_start"
+      },
+      "x": 80,
+      "y": 600
+    },
+    {
+      "id": "unload",
+      "type": "sub_flow",
+      "label": "哪台先完成就先取哪瓶",
+      "params": {
+        "flow": "zhanting_unload_ready"
+      },
+      "x": 80,
+      "y": 740
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_titrate",
+      "source": "titrate",
+      "target": "pick_titrator",
+      "when": "success"
+    },
+    {
+      "id": "e_place_beaker",
+      "source": "pick_titrator",
+      "target": "start_iso",
+      "when": "success"
+    },
+    {
+      "id": "e_start_iso",
+      "source": "start_iso",
+      "target": "pick_beaker",
+      "when": "success"
+    },
+    {
+      "id": "e_place_titrator",
+      "source": "pick_beaker",
+      "target": "start_tit",
+      "when": "success"
+    },
+    {
+      "id": "e_start_tit",
+      "source": "start_tit",
+      "target": "unload",
+      "when": "success"
+    }
+  ]
+}

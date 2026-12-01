@@ -44,7 +44,7 @@ from programs.KAIAO.constants import (
     KAIAOTimeout,
     KAIAONavTolerance,
     KAIAOArea,
-    COMPONENT_TYPES,
+    get_component_types,
     KAIAO_TASK_ACTION_SPEC,
     get_nav_pose,
     get_component_weight_kg,
@@ -1768,10 +1768,12 @@ class KAIAOHandler:
             comp_type = raw.get("component_type", "")
             if not comp_type:
                 return None, f"params[{idx}] 缺少必要参数: component_type"
-            if comp_type not in COMPONENT_TYPES:
+            allowed_types = get_component_types()
+            if comp_type not in allowed_types:
                 return None, (
                     f"params[{idx}] 未知零件类型: {comp_type}，"
-                    f"可选: {', '.join(COMPONENT_TYPES)}"
+                    f"可选: {', '.join(allowed_types)}。"
+                    f"新增类型请写入 robot_config.json 的 kaiao_component.weight_kg"
                 )
             targets, target_err = self._parse_component_targets(raw)
             if target_err:

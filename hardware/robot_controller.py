@@ -1,9 +1,11 @@
 import asyncio
+import concurrent.futures
 import websockets
 import json
 import threading
 import time
 from dataclasses import dataclass, field
+from infrastructure import system_interrupt
 from infrastructure.constants import (
     ROSTopic, ROSService, get_main_ros_service,
     ROSTopicMessageType, ROSServiceMessageType,
@@ -12,6 +14,35 @@ from infrastructure.constants import (
 )
 from infrastructure.error_logger import get_error_logger
 logger = get_error_logger()
+
+_INTERRUPT_POLL = 0.2
+
+
+def _await_future(future, timeout, description):
+    """等 run_coroutine_threadsafe 的结果；系统重置时立即放弃等待并取消协程。
+
+    原来是 future.result(timeout) 一次等满。service 调用期间一直持有 self.mutex，
+    而 close() 也要这把锁，等满就意味着 RESET_SYSTEM 断开机器人这一步也被拖住。
+    到期时仍用 future.result(0) 抛出与原来相同的超时异常，调用方的异常处理不用改。
+    ROS service 没有取消协议，机器人端这次调用会照常执行完，迟到的响应会被监听器
+    丢掉（它只投给未完成的 future）。
+    """
+    stop = system_interrupt.token()
+    deadline = time.monotonic() + timeout
+    with system_interrupt.busy(description):
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return future.result(0)
+            try:
+                return future.result(min(_INTERRUPT_POLL, left))
+            except concurrent.futures.TimeoutError:
+                # 协程自己以超时异常结束时 future 已完成，要原样抛出，不能当成「还没好」。
+                if future.done():
+                    raise
+                if stop.is_set():
+                    future.cancel()
+                    raise system_interrupt.SystemInterrupted(description)
 
 
 @dataclass
@@ -97,6 +128,7 @@ class RobotController:
         self.last_service_success = False       # values.success
         self.last_service_error_msg = ""        # values.error_msg
         self.last_service_return_params = ""    # values.return_params（字符串，通常是 JSON）
+        self.last_service_raw_response = None   # 最近一次 service 的完整 rosbridge 回传
         # 导航地图下发状态跟踪（用于启动流程中"等地图就绪再激活系统"）
         self._nav_map_ready_event = threading.Event()  # set 后表示一次 set_navigation_map 流程已结束
         self._nav_map_ready_success = False             # 最近一次下发是否成功
@@ -176,11 +208,11 @@ class RobotController:
                 else:
                     print(f"\n[重试 {attempt}/{self.max_retry_attempts if self.max_retry_attempts else '∞'}] 尝试连接 {self.robot_name}...")
                 
-                # 清理之前的连接
-                if self.loop and self.loop.is_running():
-                    self.loop.call_soon_threadsafe(self.loop.stop())
-                if self.thread and self.thread.is_alive():
-                    self.thread.join(timeout=2)
+                # 先取消监听和 websocket 内部任务，再停循环。
+                # 直接 loop.stop() 会把 keepalive / close 留在 pending，
+                # 之后被回收时打出 Task was destroyed / Event loop is closed。
+                self._halt_event_loop(self.loop, self.thread, self.websocket)
+                self.websocket = None
                 
                 # 重置topic监听器标志（重连时需要重新启动）
                 self._topic_listener_started = False
@@ -230,9 +262,9 @@ class RobotController:
         连接/重连成功后调度自动下发导航地图。
         
         在独立线程中执行，不阻塞 connect() 返回：
-        1. 读取 navigation_map 运行时配置（robot_config.json.navigation_map 优先）
-        2. 若关闭或未配置 navigation_map 名，直接返回
-        3. 调用 navigation_utils.set_navigation_map（内部会先查询 + 等空闲）
+        1. 读取 navigation_map：auto_set_on_connect 设置地图，auto_set_localization 自动定位
+        2. 两个都关，或要设地图但没配地图名且不定位时，直接返回
+        3. START_WORKING 连上后执行，不放进导航功能块
         
         避免循环导入：在函数内部懒加载。
         """
@@ -242,18 +274,27 @@ class RobotController:
             return
         
         cfg = get_navigation_map_runtime_config()
+        from infrastructure.constants import get_navigation_localization_runtime_config
+        loc_cfg = get_navigation_localization_runtime_config()
+        want_map = bool(cfg.get("auto_set_on_connect", True))
+        # 新开关写在 navigation_map.auto_set_localization。旧配置没这个键时，
+        # 仍是「设置地图成功之后」才看 navigation_localization.auto_set_after_map。
+        if cfg.get("auto_set_localization") is None:
+            want_loc = want_map and bool(loc_cfg.get("auto_set_after_map", False))
+        else:
+            want_loc = bool(cfg.get("auto_set_localization"))
         # 重置事件：本轮下发尚未完成
         self._nav_map_ready_event.clear()
         self._nav_map_ready_success = False
         self._nav_map_ready_message = ""
         
-        if not cfg.get("auto_set_on_connect", True):
+        if not want_map and not want_loc:
             # 关闭时也标记为"就绪"（无需等待），避免 wait_for_navigation_map_ready 永远卡住
             self._nav_map_ready_success = True
-            self._nav_map_ready_message = "auto_set_on_connect=false，跳过"
+            self._nav_map_ready_message = "未开启设置地图和自动定位"
             self._nav_map_ready_event.set()
             return
-        if not self.navigation_map:
+        if want_map and not self.navigation_map and not want_loc:
             self._nav_map_ready_success = True
             self._nav_map_ready_message = "未配置 navigation_map，跳过"
             self._nav_map_ready_event.set()
@@ -263,49 +304,58 @@ class RobotController:
             try:
                 # 给监听器/订阅一点时间稳定
                 time.sleep(1.0)
-                from hardware.navigation_utils import set_navigation_map
-                ok, msg = set_navigation_map(
-                    self,
-                    map_name=self.navigation_map,
-                    wait_idle_timeout=cfg.get("wait_idle_timeout", 60),
-                    service_timeout=cfg.get("service_timeout", 30),
-                    skip_if_same=cfg.get("skip_if_same", True),
-                )
-                self._nav_map_ready_success = ok
-                self._nav_map_ready_message = msg or ""
-                if ok:
-                    print(f"🗺 {self.robot_name} 已下发导航地图: {self.navigation_map}")
-                    # 可选：地图设置成功后自动执行导航定位
-                    try:
-                        from infrastructure.constants import get_navigation_localization_runtime_config
-                        from hardware.navigation_utils import set_navigation_localization
-                        loc_cfg = get_navigation_localization_runtime_config()
-                        if loc_cfg.get("auto_set_after_map", False):
-                            print(f"📍 {self.robot_name} 开始自动导航定位...")
-                            loc_ok, loc_msg = set_navigation_localization(
-                                self,
-                                map_name=self.navigation_map,
-                                method=loc_cfg.get("method", "auto"),
-                                map_path=loc_cfg.get("map_path", ""),
-                                x_pos=loc_cfg.get("x_pos", 0.0),
-                                y_pos=loc_cfg.get("y_pos", 0.0),
-                                z_pos=loc_cfg.get("z_pos", 0.0),
-                                x_ori=loc_cfg.get("x_ori", 0.0),
-                                y_ori=loc_cfg.get("y_ori", 0.0),
-                                z_ori=loc_cfg.get("z_ori", 0.0),
-                                w_ori=loc_cfg.get("w_ori", 0.0),
-                                check_timeout=float(loc_cfg.get("check_timeout", 30)),
-                                retry_interval=float(loc_cfg.get("retry_interval", 10)),
-                                max_retries=int(loc_cfg.get("max_retries", 5)),
-                            )
-                            if not loc_ok:
-                                get_error_logger().error(self.robot_name, f"自动导航定位失败: {loc_msg}")
+                from hardware.navigation_utils import set_navigation_localization, set_navigation_map
+                map_ok = True
+                if want_map:
+                    if not self.navigation_map:
+                        map_ok = False
+                        msg = "未配置 navigation_map，跳过设置地图"
+                        self._nav_map_ready_message = msg
+                        print(f"⚠ {self.robot_name} {msg}")
+                    else:
+                        map_ok, msg = set_navigation_map(
+                            self,
+                            map_name=self.navigation_map,
+                            wait_idle_timeout=cfg.get("wait_idle_timeout", 60),
+                            service_timeout=cfg.get("service_timeout", 30),
+                            skip_if_same=cfg.get("skip_if_same", True),
+                        )
+                        self._nav_map_ready_message = msg or ""
+                        if map_ok:
+                            print(f"🗺 {self.robot_name} 已下发导航地图: {self.navigation_map}")
                         else:
-                            print(f"⚡ {self.robot_name} 导航定位功能已禁用（可在项目 robot_config.json 的 navigation_localization.auto_set_after_map 中启用）")
-                    except Exception as loc_e:
-                        get_error_logger().exception_occurred(self.robot_name, "自动设置导航定位", loc_e)
+                            print(f"⚠ {self.robot_name} 导航地图下发未成功: {msg}")
                 else:
-                    print(f"⚠ {self.robot_name} 导航地图下发未成功: {msg}")
+                    print(f"⚡ {self.robot_name} 未开启设置地图（navigation_map.auto_set_on_connect）")
+                self._nav_map_ready_success = map_ok
+                if want_loc and map_ok:
+                    map_for_loc = self.navigation_map or loc_cfg.get("map_path") or ""
+                    if not map_for_loc:
+                        get_error_logger().error(self.robot_name, "自动定位失败: 未配置地图名")
+                    else:
+                        print(f"📍 {self.robot_name} 开始自动导航定位...")
+                        loc_ok, loc_msg = set_navigation_localization(
+                            self,
+                            map_name=map_for_loc,
+                            method=loc_cfg.get("method", "auto"),
+                            map_path=loc_cfg.get("map_path", ""),
+                            x_pos=loc_cfg.get("x_pos", 0.0),
+                            y_pos=loc_cfg.get("y_pos", 0.0),
+                            z_pos=loc_cfg.get("z_pos", 0.0),
+                            x_ori=loc_cfg.get("x_ori", 0.0),
+                            y_ori=loc_cfg.get("y_ori", 0.0),
+                            z_ori=loc_cfg.get("z_ori", 0.0),
+                            w_ori=loc_cfg.get("w_ori", 0.0),
+                            check_timeout=float(loc_cfg.get("check_timeout", 30)),
+                            retry_interval=float(loc_cfg.get("retry_interval", 10)),
+                            max_retries=int(loc_cfg.get("max_retries", 5)),
+                        )
+                        if not loc_ok:
+                            get_error_logger().error(self.robot_name, f"自动导航定位失败: {loc_msg}")
+                elif want_loc and not map_ok:
+                    print(f"⚡ {self.robot_name} 地图未就绪，跳过自动定位")
+                elif not want_loc:
+                    print(f"⚡ {self.robot_name} 未开启自动定位（navigation_map.auto_set_localization）")
             except Exception as e:
                 self._nav_map_ready_success = False
                 self._nav_map_ready_message = f"{type(e).__name__}: {e}"
@@ -498,6 +548,10 @@ class RobotController:
         else:
             extra_params_str = json.dumps(extra_params, ensure_ascii=False)
 
+        self.last_service_success = False
+        self.last_service_error_msg = ""
+        self.last_service_return_params = ""
+        self.last_service_raw_response = None
         ok = self._do_send_service_request(
             service=service,
             args={"task": task, "area": area, "extra_params": extra_params_str},
@@ -505,11 +559,21 @@ class RobotController:
             maxtime=maxtime,
             log_action=task,
         )
-        return ServiceTaskResult(
+        result = ServiceTaskResult(
             success=ok,
             error_msg=self.last_service_error_msg,
             return_params=self.last_service_return_params,
         )
+        raw = self.last_service_raw_response
+        if not isinstance(raw, dict):
+            raw = {
+                "success": result.success,
+                "error_msg": result.error_msg,
+                "return_params": result.return_params,
+            }
+        from hardware.task_utils import print_operation_reply
+        print_operation_reply("service", str(task or ""), raw)
+        return result
 
     def _do_send_service_request(self, service, args: dict, type: int, maxtime: int, log_action: str) -> bool:
         """
@@ -589,7 +653,7 @@ class RobotController:
                 # logger.info(f"[{self.robot_name}] 打印请求: {request_str}")
 
                 print(f"[DEBUG] 等待响应（超时{maxtime}秒）...")
-                result = future.result(maxtime)
+                result = _await_future(future, maxtime, f"{self.robot_name} service {service} {log_action}")
                 print(f"[DEBUG] 收到响应结果: {result}")
                 # logger.info(f"[{self.robot_name}] 收到响应结果: {result}")
 
@@ -600,6 +664,10 @@ class RobotController:
 
                 return result
 
+            except system_interrupt.SystemInterrupted:
+                print(f"🛑 {self.robot_name} 系统重置，放弃等待 {service} 的响应")
+                get_error_logger().warning(self.robot_name, f"系统重置，放弃等待 {service} {log_action} 的响应")
+                return False
             except (ConnectionError, OSError, asyncio.TimeoutError) as e:
                 print(f"✗ {self.robot_name} 网络异常: {type(e).__name__}: {str(e)}")
                 get_error_logger().exception_occurred(self.robot_name, "发送请求", e)
@@ -649,6 +717,7 @@ class RobotController:
         self.last_service_success = False
         self.last_service_error_msg = ""
         self.last_service_return_params = ""
+        self.last_service_raw_response = None
         
         try:
             # 创建一个Future用于接收响应
@@ -663,6 +732,7 @@ class RobotController:
             print(f"✓ {self.robot_name} 收到响应:\n{response_str}")
             
             response = json.loads(response_str)
+            self.last_service_raw_response = response
             
             # rosbridge 顶层 result
             result_value = response.get("result", False)
@@ -785,7 +855,10 @@ class RobotController:
                     self._async_call_service_generic(request_str, timeout),
                     self.loop
                 )
-                return future.result(timeout + 5)
+                return _await_future(future, timeout + 5, f"{self.robot_name} call_service {service_name}")
+            except system_interrupt.SystemInterrupted:
+                print(f"🛑 {self.robot_name} 系统重置，放弃等待 {service_name} 的响应")
+                return None
             except (ConnectionError, OSError, asyncio.TimeoutError) as e:
                 print(f"✗ {self.robot_name} 调用 {service_name} 网络异常: {e}")
                 get_error_logger().exception_occurred(self.robot_name, "call_service", e)
@@ -1117,8 +1190,20 @@ class RobotController:
         kwargs = {
             "ping_interval": conn_config["ping_interval"],
             "ping_timeout": conn_config["ping_timeout"],
-            "close_timeout": 10,
+            "close_timeout": 1,
+            # 本机若设置了 http_proxy / all_proxy（常见 127.0.0.1:7897），
+            # websockets 会把 ws:// 机器人也送进代理。TCP 探测不走代理所以能通，
+            # 真正握手却连到已关闭的代理而被拒绝。机器人在局域网，直连。
+            "proxy": None,
         }
+        if not quiet:
+            try:
+                from websockets.uri import get_proxy, parse_uri
+                proxy = get_proxy(parse_uri(uri))
+            except Exception:
+                proxy = None
+            if proxy:
+                print(f"检测到系统代理 {proxy}，连接机器人不走代理，直接连接 {uri}")
         try:
             ws = await websockets.connect(uri, subprotocols=["rosbridge_v2"], **kwargs)
             if not quiet:
@@ -1279,7 +1364,10 @@ class RobotController:
                 self._async_send_action(action_name, action_type, goal, timeout, feedback_callback),
                 self.loop
             )
-            return future.result(timeout + 15)
+            return _await_future(future, timeout + 15, f"{self.robot_name} action {action_name}")
+        except system_interrupt.SystemInterrupted:
+            return {"success": False, "state": "CANCELLED", "result": None,
+                    "error": system_interrupt.interrupted_message()}
         except Exception as e:
             error_msg = f"Action 执行异常: {e}"
             print(f"✗ {self.robot_name} {error_msg}")
@@ -1460,6 +1548,56 @@ class RobotController:
 
     # ==================== 连接关闭 ====================
 
+    def _halt_event_loop(self, loop, thread, websocket) -> None:
+        """停事件循环前取消还在等的 websocket / 监听任务。"""
+        if thread is not None and thread.is_alive() and threading.current_thread() is thread:
+            return
+        if loop is None or loop.is_closed():
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=1.0)
+            return
+
+        if loop.is_running():
+            async def _drain():
+                transport = getattr(websocket, "transport", None) if websocket is not None else None
+                if transport is not None:
+                    try:
+                        transport.abort()
+                    except Exception:
+                        pass
+                if websocket is not None:
+                    try:
+                        await asyncio.wait_for(websocket.close(), timeout=0.5)
+                    except Exception:
+                        pass
+                current = asyncio.current_task()
+                pending = [
+                    task for task in asyncio.all_tasks(loop)
+                    if task is not current and not task.done()
+                ]
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+
+            try:
+                # 不能在协程里 loop.stop()，否则完成回调发不出去，外面会空等满超时。
+                asyncio.run_coroutine_threadsafe(_drain(), loop).result(timeout=3.0)
+            except Exception as exc:
+                print(f"{self.robot_name} 停止事件循环: {exc}")
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except Exception:
+                pass
+
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+        if not loop.is_running() and not loop.is_closed():
+            try:
+                loop.close()
+            except Exception:
+                pass
+
     def close(self):
         """关闭连接并停止事件循环 / 监听重连。未连接时也要停线程，否则会一直刷重连日志。"""
         self.stop_reconnect()
@@ -1472,20 +1610,10 @@ class RobotController:
             self.websocket = None
             loop = self.loop
             thread = self.thread
+            self.loop = None
+            self.thread = None
 
-        if websocket is not None and loop is not None and loop.is_running():
-            try:
-                future = asyncio.run_coroutine_threadsafe(websocket.close(), loop)
-                future.result(2)
-            except Exception as e:
-                print(f"{self.robot_name} close error: {str(e)}")
+        self._halt_event_loop(loop, thread, websocket)
+        if websocket is not None:
             print(f"{self.robot_name} disconnected from {self.host}:{self.port}")
 
-        if loop is not None and loop.is_running():
-            try:
-                loop.call_soon_threadsafe(loop.stop)
-            except Exception:
-                pass
-
-        if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
-            thread.join(timeout=3.0)

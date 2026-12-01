@@ -31,6 +31,7 @@
         - faults: ErrorInfo[] (故障信息)
 """
 
+import math
 import time
 import json
 import asyncio
@@ -49,6 +50,7 @@ from infrastructure.constants import (
     NAV_STATE_FAILED,
     ACTIONLIB_GOAL_STATUS_ACTIVE,
 )
+from infrastructure import system_interrupt
 from infrastructure.error_logger import get_error_logger
 from hardware.action_utils import ActionSpec
 
@@ -226,8 +228,12 @@ def wait_for_topic_message(
         dict: topic 消息内容；超时或失败返回 None
     """
     start_time = time.time()
+    stop = system_interrupt.token()
 
     while time.time() - start_time < timeout:
+        if stop.is_set():
+            logger.warning("navigation_utils", f"系统重置，放弃等待 topic 消息: {topic_name}")
+            return None
         if not robot.is_connected():
             if not retry_on_disconnect:
                 logger.error("navigation_utils", "连接断开，放弃等待 topic 消息")
@@ -271,7 +277,7 @@ def wait_for_topic_message(
         if msg:
             return msg
 
-        time.sleep(sleep_time)
+        stop.wait(sleep_time)
 
     logger.warning("navigation_utils", f"等待 topic 消息超时: {topic_name}")
     return None
@@ -315,8 +321,12 @@ def wait_for_navigation_finished(
     error_count = 0
     connection_error_count = 0
     max_connection_errors = 30  # 约 5 分钟
+    stop = system_interrupt.token()
 
     while True:
+        if stop.is_set():
+            logger.warning("navigation_utils", "系统重置，放弃等待导航结束")
+            return False
         nav_status = wait_for_topic_message(
             robot=robot,
             topic_name=ROSTopic.NAVIGATION_STATUS,
@@ -339,7 +349,7 @@ def wait_for_navigation_finished(
                 f"获取导航状态失败 ({connection_error_count}/{max_connection_errors})，继续等待...",
             )
             print(f"⚠️  获取导航状态失败 ({connection_error_count}/{max_connection_errors})，继续等待...")
-            time.sleep(1)
+            stop.wait(1)
             continue
 
         connection_error_count = 0
@@ -610,6 +620,7 @@ def send_navigation_action(
 
         wrapped_cb = _cb
 
+    stop = system_interrupt.token()
     attempts = max(1, int(max_attempts or 1))
     last_result: Optional[NavigationResult] = None
     for attempt in range(1, attempts + 1):
@@ -620,7 +631,9 @@ def send_navigation_action(
             )
             print(f"⚠ 导航失败 code={retry_error_code}，重新导航 {attempt}/{attempts}")
             if retry_delay > 0:
-                time.sleep(retry_delay)
+                stop.wait(retry_delay)
+            if stop.is_set():
+                return last_result
 
         action_result = _send_action(
             robot=robot,
@@ -634,6 +647,8 @@ def send_navigation_action(
             frame_id=goal.frame_id,
         )
         last_result = _to_navigation_result(action_result)
+        if action_result.interrupted:
+            return last_result
         # 注意：NavigationResult.__bool__ == succeeded，失败结果也是有效对象，
         # 不能用 `if last_result:` / `last_result or ...`，否则会丢掉 causes。
         if last_result.succeeded:
@@ -891,11 +906,12 @@ def wait_for_navigation_idle(
         False : 超时
     """
     start = time.time()
-    while time.time() - start < timeout:
+    stop = system_interrupt.token()
+    while time.time() - start < timeout and not stop.is_set():
         if not is_robot_navigating(robot, timeout=3.0):
             return True
         logger.info("navigation_utils", "导航运行中，等待空闲...")
-        time.sleep(poll_interval)
+        stop.wait(poll_interval)
     return False
 
 
@@ -1364,8 +1380,8 @@ def is_robot_at_pose(
                       * list-of-tuples ``[(x,...), (x,...)]`` — 多段路径，自动取最后
                         一个路点（目标终点）做比较
 
-        xy_tol      : XY 平面位置容差（米），默认 0.05 m
-        yaw_tol     : 四元数 z/w 分量容差，默认 0.05
+        xy_tol      : XY 平面位置容差（米），默认 0.08 m
+        yaw_tol     : 航向角容差（弧度），默认 0.08。四元数取反表示同一朝向，按航向角比较
         z_tol       : Z 轴位置容差（米）；传 ``None``（默认）则不检查 Z 轴
         timeout     : 传给 get_robot_odom 的超时，默认 5 s
 
@@ -1392,20 +1408,58 @@ def is_robot_at_pose(
 
     odom = get_robot_odom(robot, timeout=timeout)
     if odom is None:
+        logger.warning("navigation_utils", "未读到导航里程计，不能判断是否已在点位，仍发送导航")
         return False
 
     try:
-        x_ok  = abs(float(odom.get("Position_Point_X_In") or 0) - target_pose[0]) < xy_tol
-        y_ok  = abs(float(odom.get("Position_Point_Y_In") or 0) - target_pose[1]) < xy_tol
-        qz_ok = abs(float(odom.get("Orientation_Z_In")    or 0) - target_pose[5]) < yaw_tol
-        qw_ok = abs(float(odom.get("Orientation_W_In")    or 1) - target_pose[6]) < yaw_tol
-
+        dx = _odom_float(odom.get("Position_Point_X_In")) - float(target_pose[0])
+        dy = _odom_float(odom.get("Position_Point_Y_In")) - float(target_pose[1])
+        xy_ok = abs(dx) < xy_tol and abs(dy) < xy_tol
         if z_tol is not None:
-            z_ok = abs(float(odom.get("Position_Point_Z_In") or 0) - target_pose[2]) < z_tol
+            dz = _odom_float(odom.get("Position_Point_Z_In")) - float(target_pose[2])
+            z_ok = abs(dz) < z_tol
         else:
+            dz = 0.0
             z_ok = True
-
-        return x_ok and y_ok and z_ok and qz_ok and qw_ok
-    except (TypeError, ValueError) as e:
+        if len(target_pose) >= 7:
+            yaw_now = _yaw_rad(
+                _odom_float(odom.get("Orientation_X_In")),
+                _odom_float(odom.get("Orientation_Y_In")),
+                _odom_float(odom.get("Orientation_Z_In")),
+                _odom_float(odom.get("Orientation_W_In")),
+            )
+            yaw_goal = _yaw_rad(*[float(v) for v in target_pose[3:7]])
+            dyaw = _angle_diff(yaw_now, yaw_goal)
+            yaw_ok = dyaw < yaw_tol
+        else:
+            dyaw = 0.0
+            yaw_ok = True
+        if xy_ok and z_ok and yaw_ok:
+            return True
+        logger.info(
+            "navigation_utils",
+            "不在目标点位，不跳过导航: "
+            f"dx={dx:.3f}m dy={dy:.3f}m dz={dz:.3f}m dyaw={math.degrees(dyaw):.1f}° "
+            f"容差 {xy_tol}m / {math.degrees(yaw_tol):.1f}°",
+        )
+        return False
+    except (TypeError, ValueError, IndexError) as e:
         logger.warning("navigation_utils", f"is_robot_at_pose 解析异常: {e}")
         return False
+
+
+def _odom_float(value: Any, default: float = 0.0) -> float:
+    if value is None or value == "":
+        return default
+    return float(value)
+
+
+def _yaw_rad(qx: float, qy: float, qz: float, qw: float) -> float:
+    """四元数转航向角。q 与 -q 得到同一角度。"""
+    siny = 2.0 * (qw * qz + qx * qy)
+    cosy = 1.0 - 2.0 * (qy * qy + qz * qz)
+    return math.atan2(siny, cosy)
+
+
+def _angle_diff(a: float, b: float) -> float:
+    return abs((a - b + math.pi) % (2.0 * math.pi) - math.pi)

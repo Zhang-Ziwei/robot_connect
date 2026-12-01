@@ -1,10 +1,13 @@
 {
   "id": "const_install_once",
   "name": "装一次表（让位→装表→合龙→等识别）",
-  "description": "一次装表尝试的完整步骤：上报状态 → 通知上位机取表信息 → 让位 → 等龙门架 → 机器人装表 → 合龙 → 等识别/检漏。机器人动作走通用的「发送操作动作」，上位机往来走 ConST 专有的 MQTT 节点。结果写入 install_result：ok=装表并检漏通过，human=需要人工，retry=可以重插。",
+  "description": "装一次表：上位机让位 → 等龙门架 → 机器人装表 → 上位机合龙 → 等识别/检漏。机器人装表回传失败时先等人工复位，再重试这一次装表。结果写进 install_result：ok / human（表掉了或上位机要人）/ retry（识别或检漏没过，外层会拆了重插）。",
   "role": "subflow",
   "enabled": false,
   "start": "set_live_install",
+  "layout": {
+    "direction": "TB"
+  },
   "context_vars": {},
   "nodes": [
     {
@@ -15,16 +18,16 @@
         "status": "装表",
         "station_seq": "{{station_seq}}"
       },
-      "x": 60,
-      "y": 240
+      "x": 40,
+      "y": 40
     },
     {
       "id": "take_dut",
       "type": "const_take_dutinfo",
       "label": "通知上位机取表信息",
       "params": {},
-      "x": 270,
-      "y": 240
+      "x": 40,
+      "y": 160
     },
     {
       "id": "calsys_free",
@@ -33,8 +36,8 @@
       "params": {
         "action": "0"
       },
-      "x": 480,
-      "y": 240
+      "x": 40,
+      "y": 280
     },
     {
       "id": "wait_gantry",
@@ -43,23 +46,23 @@
       "params": {
         "seconds": 3
       },
-      "x": 690,
-      "y": 240
+      "x": 40,
+      "y": 400
     },
     {
       "id": "do_install",
       "type": "send_operation",
       "label": "机器人装表",
       "params": {
-        "call_type": "service",
+        "call_type": "action",
         "service": "robot_task",
         "task": "install_gauge",
         "area": "{{station_pose}}",
         "extra_params": {},
         "timeout": 1200
       },
-      "x": 900,
-      "y": 240
+      "x": 40,
+      "y": 520
     },
     {
       "id": "chk_dropped",
@@ -70,8 +73,8 @@
         "op": "truthy",
         "value": ""
       },
-      "x": 1110,
-      "y": 240
+      "x": 40,
+      "y": 640
     },
     {
       "id": "calsys_close",
@@ -80,8 +83,8 @@
       "params": {
         "action": "1"
       },
-      "x": 1320,
-      "y": 160
+      "x": 280,
+      "y": 760
     },
     {
       "id": "set_live_wait",
@@ -91,16 +94,16 @@
         "status": "等待检定系统回复",
         "station_seq": "{{station_seq}}"
       },
-      "x": 1530,
-      "y": 160
+      "x": 280,
+      "y": 880
     },
     {
       "id": "wait_id",
       "type": "const_wait_identify",
       "label": "等识别/检漏结果",
       "params": {},
-      "x": 1740,
-      "y": 160
+      "x": 280,
+      "y": 1000
     },
     {
       "id": "r_ok",
@@ -111,8 +114,8 @@
         "op": "set",
         "value": "ok"
       },
-      "x": 1950,
-      "y": 80
+      "x": 280,
+      "y": 1120
     },
     {
       "id": "r_retry",
@@ -123,8 +126,8 @@
         "op": "set",
         "value": "retry"
       },
-      "x": 1950,
-      "y": 300
+      "x": 520,
+      "y": 1120
     },
     {
       "id": "r_human",
@@ -135,15 +138,28 @@
         "op": "set",
         "value": "human"
       },
-      "x": 1950,
-      "y": 430
+      "x": 40,
+      "y": 880
+    },
+    {
+      "id": "wait_reset_do_install",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
+      "params": {
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
+      },
+      "x": 280,
+      "y": 520
     }
   ],
   "edges": [
     {
       "id": "e1",
       "source": "set_live_install",
-      "target": "take_dut"
+      "target": "take_dut",
+      "when": "default"
     },
     {
       "id": "e2",
@@ -160,7 +176,8 @@
     {
       "id": "e4",
       "source": "wait_gantry",
-      "target": "do_install"
+      "target": "do_install",
+      "when": "default"
     },
     {
       "id": "e5",
@@ -183,7 +200,8 @@
     {
       "id": "e8",
       "source": "set_live_wait",
-      "target": "wait_id"
+      "target": "wait_id",
+      "when": "default"
     },
     {
       "id": "e9",
@@ -200,7 +218,7 @@
     {
       "id": "e11",
       "source": "do_install",
-      "target": "r_retry",
+      "target": "wait_reset_do_install",
       "when": "failure"
     },
     {
@@ -226,6 +244,12 @@
       "source": "calsys_close",
       "target": "r_human",
       "when": "failure"
+    },
+    {
+      "id": "e_wait_install",
+      "source": "wait_reset_do_install",
+      "target": "do_install",
+      "when": "success"
     }
   ]
 }

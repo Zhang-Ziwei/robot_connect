@@ -5,6 +5,16 @@
   "role": "subflow",
   "enabled": false,
   "start": "nav_station",
+  "layout": {
+    "direction": "TB"
+  },
+  "context_vars": {},
+  "var_scope": {
+    "install_attempt": "protected",
+    "install_result": "protected",
+    "uninstall_extra": "protected",
+    "uninstall_result": "protected"
+  },
   "nodes": [
     {
       "id": "nav_station",
@@ -12,10 +22,11 @@
       "label": "导航到工位",
       "params": {
         "pose": "{{station_pose}}",
+        "skip_if_at_pose": true,
         "timeout": 300
       },
-      "x": 60,
-      "y": 280
+      "x": 40,
+      "y": 40
     },
     {
       "id": "init_retry",
@@ -26,8 +37,8 @@
         "op": "set",
         "value": 0
       },
-      "x": 280,
-      "y": 280
+      "x": 40,
+      "y": 160
     },
     {
       "id": "try_install",
@@ -36,7 +47,7 @@
       "params": {
         "flow": "const_install_once"
       },
-      "x": 500,
+      "x": 40,
       "y": 280
     },
     {
@@ -48,16 +59,20 @@
         "op": "==",
         "value": "ok"
       },
-      "x": 720,
-      "y": 280
+      "x": 40,
+      "y": 400
     },
     {
       "id": "mark_ok",
-      "type": "const_mark_installed",
+      "type": "list_update",
       "label": "记为已装表",
-      "params": {},
-      "x": 960,
-      "y": 180
+      "params": {
+        "list": "installed_stations",
+        "action": "append_unique",
+        "value": "{{station_seq}}"
+      },
+      "x": 40,
+      "y": 520
     },
     {
       "id": "chk_human",
@@ -68,8 +83,8 @@
         "op": "==",
         "value": "human"
       },
-      "x": 720,
-      "y": 450
+      "x": 280,
+      "y": 520
     },
     {
       "id": "human_wait",
@@ -78,8 +93,8 @@
       "params": {
         "reason": "gauge_dropped"
       },
-      "x": 960,
-      "y": 450
+      "x": 280,
+      "y": 1240
     },
     {
       "id": "chk_retry",
@@ -90,8 +105,8 @@
         "op": "<",
         "value": 2
       },
-      "x": 720,
-      "y": 620
+      "x": 520,
+      "y": 640
     },
     {
       "id": "bump_retry",
@@ -102,8 +117,8 @@
         "op": "add",
         "value": 1
       },
-      "x": 480,
-      "y": 620
+      "x": 520,
+      "y": 760
     },
     {
       "id": "set_extra_retry",
@@ -113,11 +128,12 @@
         "var": "uninstall_extra",
         "op": "set",
         "value": {
-          "reinstall": true
+          "reinstall": true,
+          "is_passed": false
         }
       },
-      "x": 260,
-      "y": 620
+      "x": 520,
+      "y": 880
     },
     {
       "id": "pull_for_retry",
@@ -126,8 +142,8 @@
       "params": {
         "flow": "const_uninstall_once"
       },
-      "x": 60,
-      "y": 620
+      "x": 520,
+      "y": 1000
     },
     {
       "id": "set_extra_bad",
@@ -140,8 +156,8 @@
           "is_passed": false
         }
       },
-      "x": 960,
-      "y": 620
+      "x": 760,
+      "y": 760
     },
     {
       "id": "pull_bad",
@@ -150,16 +166,21 @@
       "params": {
         "flow": "const_uninstall_once"
       },
-      "x": 1180,
-      "y": 620
+      "x": 760,
+      "y": 880
     },
     {
       "id": "consume",
-      "type": "const_consume_gauge",
+      "type": "set_variable",
       "label": "料箱表数 -1",
-      "params": {},
-      "x": 1420,
-      "y": 380
+      "params": {
+        "var": "remaining",
+        "op": "sub",
+        "value": 1,
+        "min": 0
+      },
+      "x": 40,
+      "y": 1360
     },
     {
       "id": "chk_pull_human",
@@ -170,8 +191,32 @@
         "op": "==",
         "value": "human"
       },
-      "x": 480,
-      "y": 450
+      "x": 520,
+      "y": 1120
+    },
+    {
+      "id": "wait_reset_nav_station",
+      "type": "wait_for_command",
+      "label": "等待人工复位完成",
+      "params": {
+        "event_name": "MANUAL_RESET_COMPLETED",
+        "timeout": null,
+        "dryrun_params": {}
+      },
+      "x": 280,
+      "y": 40
+    },
+    {
+      "id": "placed_add",
+      "type": "set_variable",
+      "label": "本轮已放表数 +1",
+      "params": {
+        "var": "placed_this_round",
+        "op": "add",
+        "value": 1
+      },
+      "x": 40,
+      "y": 630
     }
   ],
   "edges": [
@@ -206,8 +251,14 @@
       "when": "true"
     },
     {
-      "id": "e6",
+      "id": "e_mark_placed",
       "source": "mark_ok",
+      "target": "placed_add",
+      "when": "default"
+    },
+    {
+      "id": "e_placed_consume",
+      "source": "placed_add",
       "target": "consume",
       "when": "default"
     },
@@ -300,7 +351,18 @@
       "source": "chk_pull_human",
       "target": "try_install",
       "when": "false"
+    },
+    {
+      "id": "e_nav_fail",
+      "source": "nav_station",
+      "target": "wait_reset_nav_station",
+      "when": "failure"
+    },
+    {
+      "id": "e_wait_nav",
+      "source": "wait_reset_nav_station",
+      "target": "nav_station",
+      "when": "success"
     }
-  ],
-  "context_vars": {}
+  ]
 }

@@ -32,6 +32,7 @@
   <button id="btn-console" title="查看 main.py 终端详细输出（可缩放）">🖥 主程序输出</button>
 
   <span id="zoom-box">
+    <button id="btn-direction" title="切换流向">↓ 上→下</button>
     <button id="btn-zoom-out" title="缩小画布 (Ctrl + 滚轮)">−</button>
     <span id="zoom-level">100%</span>
     <button id="btn-zoom-in" title="放大画布 (Ctrl + 滚轮)">＋</button>
@@ -58,12 +59,13 @@
     <div id="canvas-sizer"></div>
     <svg id="edge-layer"></svg>
     <div id="node-layer"></div>
+    <svg id="edge-highlight"></svg>
   </div>
 
   <aside id="inspector">
     <h3>节点属性 <button id="btn-collapse-inspector" class="collapse-btn" title="折叠面板，给画布让出空间">»</button></h3>
     <div id="inspector-body">
-      <p class="hint">点击画布上的节点以编辑参数</p>
+      <p class="hint">点击功能块编辑参数。在空白处拖出矩形可框选多个功能块和连线</p>
     </div>
   </aside>
 

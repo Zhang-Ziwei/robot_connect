@@ -19,9 +19,12 @@ MOCK_ROBOTS: Dict[str, Tuple[str, int]] = {
     "robot_a": ("127.0.0.1", 9090),
 }
 MOCK_HINT = "cd mock_rosbridge && python mock_rosbridge_server.py"
-AUTO_FIRE_SIGNALS: Dict[str, float] = {}
+AUTO_FIRE_SIGNALS: Dict[str, float] = {
+    "MANUAL_RESET_COMPLETED": 3.0,
+}
 DEFAULT_DRYRUN_SIGNALS: Dict[str, Dict] = {
     "CONST_HUMAN_HANDLED": {},
+    "MANUAL_RESET_COMPLETED": {},
 }
 DRYRUN_CONTEXT = {"robot_id": "robot_a"}
 
@@ -97,7 +100,11 @@ def build_dryrun_engine_inputs(signal_bus, stop_event: threading.Event, signals=
     )
 
     def _auto_fire_loop():
-        stop_event.wait()
+        # 主循环每次去来料货架都会再等一次人工复位，演练里按间隔重复注入。
+        while not stop_event.is_set():
+            for name in AUTO_FIRE_SIGNALS:
+                signal_bus.fire(name, data={})
+            stop_event.wait(timeout=min(AUTO_FIRE_SIGNALS.values()) if AUTO_FIRE_SIGNALS else 3.0)
 
     auto_fire_thread = threading.Thread(
         target=_auto_fire_loop, daemon=True, name="CONST_FLOW-dryrun-autofire",

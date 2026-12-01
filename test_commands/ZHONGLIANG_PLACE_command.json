@@ -1,0 +1,9 @@
+{
+  "cmd_type": "ZL_MATERIAL",
+  "cmd_id": "zhongliang_place_001",
+  "params": {
+    "a_has_material": false,
+    "has_d": true,
+    "has_c": false
+  }
+}

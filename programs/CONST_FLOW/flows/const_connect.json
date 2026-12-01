@@ -1,0 +1,84 @@
+{
+  "id": "const_connect",
+  "name": "连接检定系统",
+  "description": "连 MQTT、发现并等检定系统绑定本机，再上报待机。连不上或没绑定就等 3 秒重来。",
+  "role": "subflow",
+  "enabled": false,
+  "start": "n_mqtt",
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "n_mqtt",
+      "type": "const_mqtt_connect",
+      "label": "连接MQTT并发现检定系统",
+      "params": {},
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "n_mqtt_delay",
+      "type": "delay",
+      "label": "MQTT重连等待",
+      "params": {
+        "seconds": 3
+      },
+      "x": 280,
+      "y": 280
+    },
+    {
+      "id": "n_bind",
+      "type": "const_wait_calsys",
+      "label": "等待检定系统绑定本机",
+      "params": {
+        "want": "bound",
+        "timeout": 0
+      },
+      "x": 40,
+      "y": 160
+    },
+    {
+      "id": "n_status",
+      "type": "const_set_live",
+      "label": "上报待机",
+      "params": {
+        "status": "待机"
+      },
+      "x": 40,
+      "y": 280
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "n_mqtt",
+      "target": "n_bind",
+      "when": "success"
+    },
+    {
+      "id": "e2",
+      "source": "n_mqtt",
+      "target": "n_mqtt_delay",
+      "when": "failure"
+    },
+    {
+      "id": "e3",
+      "source": "n_mqtt_delay",
+      "target": "n_mqtt",
+      "when": "default"
+    },
+    {
+      "id": "e4",
+      "source": "n_bind",
+      "target": "n_status",
+      "when": "success"
+    },
+    {
+      "id": "e4b",
+      "source": "n_bind",
+      "target": "n_mqtt_delay",
+      "when": "failure"
+    }
+  ]
+}

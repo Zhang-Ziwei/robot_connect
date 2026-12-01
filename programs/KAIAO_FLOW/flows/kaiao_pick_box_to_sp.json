@@ -1,6 +1,14 @@
 {
   "enabled": true,
   "start": "wait_cmd",
+  "context_vars": {},
+  "layout": {
+    "direction": "LR"
+  },
+  "var_scope": {
+    "task_done": "protected",
+    "task_failed": "protected"
+  },
   "nodes": [
     {
       "id": "wait_cmd",

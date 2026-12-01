@@ -60,7 +60,10 @@ class TestZhantingFlow(unittest.TestCase):
 
     def test_detect_states_and_complete_point_table(self):
         nodes = {n['id']: n for n in graph()['nodes']}
-        self.assertEqual(nodes['detect_pick']['params']['done_value'], 6)
+        self.assertEqual(nodes['detect_pick']['params']['done_value'], 5)
+        self.assertEqual(nodes['plc_handshake_7']['params']['done_value'], 5)
+        self.assertEqual(nodes['detect_finish']['params']['ready_value'], 5)
+        self.assertEqual(nodes['plc_handshake_8']['params']['ready_value'], 5)
         cfg = json.loads((ROOT / 'programs/ZHANTING/robot_config.json').read_text())
         plc = cfg['plc']
         self.assertEqual(plc['host'], '192.168.217.40')

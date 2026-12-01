@@ -167,13 +167,36 @@ class CONSTFlowHandler:
             self._process_active = False
             self._engine = None
 
-    def shutdown(self):
+    def shutdown(self) -> bool:
+        """停自动循环与在途引擎。返回 False 表示等待时间内线程未退出。
+
+        RESET_SYSTEM 会先触发系统级中断，再调这里：动作/导航会被 cancel，
+        但若不 join，编辑器立刻再点「流程开始」仍会看到旧线程存活，
+        误报「检定流程已在运行」。
+        """
         self._shutdown.set()
         self._stop_event.set()
         self._pause_event.set()
-        self.mqtt.human_handled()
-        self.mqtt.disconnect()
-        logger.info(_LOG, "CONST_FLOW 已关闭")
+        try:
+            self.mqtt.human_handled()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.mqtt.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+        thread = self._loop_thread
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=3.0)
+        alive = bool(thread and thread.is_alive())
+        if alive:
+            logger.warning(_LOG, "CONST_FLOW 流程线程未在等待时间内退出")
+        else:
+            logger.info(_LOG, "CONST_FLOW 已关闭")
+            self._loop_thread = None
+            self._engine = None
+            self._process_active = False
+        return not alive
 
     def handle_process_begins(self, cmd_data: Dict) -> Dict:
         cmd_id = cmd_data.get("cmd_id")
@@ -185,7 +208,7 @@ class CONSTFlowHandler:
             return make_error_response(
                 ErrorCode.ROBOT_BUSY,
                 "CONST_FLOW 检定流程已在运行（本项目 START_WORKING 后会自动开跑）。"
-                "请先发送 PROCESS_ENDED。人工复位不属于本项目，请把 active_project 改为 WRC_FLOW 后 RESET_SYSTEM",
+                "请先发送 PROCESS_ENDED。若流程正等在「等待人工复位完成」，请发 MANUAL_RESET_COMPLETED",
                 cmd_id=cmd_id,
             )
         self._shutdown.clear()
@@ -241,12 +264,23 @@ class CONSTFlowHandler:
         return make_error_response(ErrorCode.CMD_EXECUTION_ERROR, "导航取消发送失败", cmd_id=cmd_id)
 
     def handle_manual_reset_completed(self, cmd_data: Dict) -> Dict:
+        """唤醒「等待人工复位完成」。信号会先记下；流程正在等待时立刻重试刚才失败的那一步。"""
         cmd_id = cmd_data.get("cmd_id")
-        return make_error_response(
-            ErrorCode.UNKNOWN_CMD_TYPE,
-            "当前运行的是 CONST_FLOW，不处理 MANUAL_RESET_COMPLETED。"
-            "请把 infrastructure/robot_config.json 的 active_project 改为 WRC_FLOW，"
-            "发送 RESET_SYSTEM 再 START_WORKING",
+        if not (self._loop_thread and self._loop_thread.is_alive()):
+            return make_error_response(
+                ErrorCode.TASK_NOT_FOUND,
+                "检定流程尚未运行。请先启动，等流程走到「等待人工复位完成」后再发本命令",
+                cmd_id=cmd_id,
+            )
+        params = cmd_data.get("params") if isinstance(cmd_data.get("params"), dict) else {}
+        self.mqtt.human_handled()
+        self._signal_bus.fire("MANUAL_RESET_COMPLETED", data=params)
+        if self._engine and self._engine.is_waiting_for("MANUAL_RESET_COMPLETED"):
+            logger.info(_LOG, "收到 MANUAL_RESET_COMPLETED，已唤醒等待人工复位的节点")
+            return make_success_response("人工复位信号已接收，重试刚才失败的操作或导航", cmd_id=cmd_id)
+        logger.info(_LOG, "收到 MANUAL_RESET_COMPLETED，已记下，待流程走到等待节点")
+        return make_success_response(
+            "人工复位信号已记下，流程走到「等待人工复位完成」后会继续",
             cmd_id=cmd_id,
         )
 

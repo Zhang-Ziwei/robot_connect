@@ -4,7 +4,7 @@ KAIAO 项目专属常量
 
 import copy
 import os
-from infrastructure.pose_loader import load_nav_poses, get_active_project
+from infrastructure.pose_loader import kaiao_pose_config_dir, load_nav_poses, get_active_project
 from infrastructure.constants import ROSTopic, ROSTopicMessageType
 from hardware.action_utils import ActionSpec
 
@@ -78,7 +78,8 @@ class KAIAONavTolerance:
 # 取箱前默认导航点位（货架侧）
 DEFAULT_SHELF_NAV_AREA = "shelf"
 
-# 零件类型（ROS extra_params.type）
+# 内置零件类型（ROS extra_params.type）。现场新增类型写在
+# robot_config.json → kaiao_component.weight_kg，不必改这份元组。
 COMPONENT_TYPES = (
     "black_screw",
     "black_tube",
@@ -107,6 +108,21 @@ def _kaiao_component_cfg() -> dict:
         return {}
 
 
+def get_component_types() -> tuple:
+    """KAIAO 与 KAIAO_FLOW 允许的零件名：内置名单，再加上配置 weight_kg 里的新名字。"""
+    names = list(COMPONENT_TYPES)
+    seen = set(names)
+    weights = _kaiao_component_cfg().get("weight_kg") or {}
+    if isinstance(weights, dict):
+        for key in weights:
+            name = str(key).strip() if key is not None else ""
+            if not name or name.startswith("_") or name in seen:
+                continue
+            names.append(name)
+            seen.add(name)
+    return tuple(names)
+
+
 def get_component_weight_kg(component_type: str) -> float:
     """读取某种零件的单件重量(kg)，优先 robot_config.json → kaiao_component.weight_kg。"""
     weights = _kaiao_component_cfg().get("weight_kg") or {}
@@ -116,6 +132,21 @@ def get_component_weight_kg(component_type: str) -> float:
         except (TypeError, ValueError):
             pass
     return float(COMPONENT_WEIGHT_KG.get(component_type, _DEFAULT_COMPONENT_WEIGHT_KG))
+
+
+def get_vla_component_types() -> list:
+    """走 VLA 取件点 component_car_vla 的零件名。来自 kaiao_component.vla_types。"""
+    raw = _kaiao_component_cfg().get("vla_types") or []
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.replace("，", ",").split(",") if part.strip()]
+    if not isinstance(raw, (list, tuple)):
+        return []
+    names = []
+    for item in raw:
+        name = str(item).strip() if item is not None else ""
+        if name and not name.startswith("_") and name not in names:
+            names.append(name)
+    return names
 
 
 def get_heavy_box_threshold_kg() -> float:
@@ -327,10 +358,12 @@ class NavigationPose:
     pass
 
 
+_active_for_poses = get_active_project()
+# 非 KAIAO 家族时仍用本目录，避免别的项目导入本模块时丢掉 KAIAO 点位文件。
 _project_config_dir = (
-    os.path.dirname(__file__)
-    if get_active_project() not in ("ALL",)
-    else None
+    kaiao_pose_config_dir(_active_for_poses)
+    if _active_for_poses in ("KAIAO", "KAIAO_FLOW", "ALL")
+    else os.path.dirname(__file__)
 )
 
 _poses = load_nav_poses(

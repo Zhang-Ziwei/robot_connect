@@ -34,6 +34,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Callable, Tuple, TYPE_CHECKING
 
+from infrastructure import system_interrupt
 from infrastructure.error_logger import get_error_logger
 
 if TYPE_CHECKING:
@@ -104,6 +105,7 @@ class ActionResult:
     goal_id: str = ""
     inner: Dict = field(default_factory=dict)   # 内层 result 字段（业务自定义）
     raw: Dict = field(default_factory=dict)     # 完整 <Name>ActionResult 消息
+    interrupted: bool = False                   # 被系统重置打断（已向机器人发过 cancel）
 
     def __bool__(self) -> bool:
         """令 ``if not result:`` 直接表达"执行失败"。"""
@@ -184,6 +186,8 @@ def send_action(
         4. 轮询 feedback，按 header.stamp 去重，调用业务回调
         5. 轮询 result，命中即返回
         6. 超时自动发 cancel 并返回失败
+        7. 系统重置（RESET_SYSTEM）时立即发 cancel 并返回失败，``interrupted=True``；
+           不需要调用方传任何停止标志
 
     参数:
         robot             : RobotController 实例
@@ -228,8 +232,43 @@ def send_action(
         if not res:
             print("失败:", res.error_msg)
     """
+    stop = system_interrupt.token()
+    name = getattr(robot, "robot_name", "robot")
+    with system_interrupt.busy(f"{name} action {spec.goal_topic}"):
+        return _run_action(
+            robot, spec, goal, stop,
+            goal_id=goal_id, timeout=timeout, feedback_callback=feedback_callback,
+            succeeded_check=succeeded_check, retry_on_disconnect=retry_on_disconnect,
+            poll_interval=poll_interval, frame_id=frame_id, subscribe_settle=subscribe_settle,
+        )
+
+
+def _interrupted_result(goal_id: str = "") -> ActionResult:
+    return ActionResult(
+        succeeded=False, error_msg=system_interrupt.interrupted_message(),
+        goal_id=goal_id, interrupted=True,
+    )
+
+
+def _run_action(
+    robot: "RobotController",
+    spec: ActionSpec,
+    goal: Dict,
+    stop: "system_interrupt.Token",
+    *,
+    goal_id: Optional[str],
+    timeout: float,
+    feedback_callback: Optional[Callable[[ActionFeedback], None]],
+    succeeded_check: Optional[SuccessCheckFn],
+    retry_on_disconnect: bool,
+    poll_interval: float,
+    frame_id: str,
+    subscribe_settle: float,
+) -> ActionResult:
     if succeeded_check is None:
         succeeded_check = _default_success_check
+    if stop.is_set():
+        return _interrupted_result()
 
     # 1. 连接检查
     if not robot.is_connected():
@@ -265,7 +304,9 @@ def send_action(
     robot.topic_messages[spec.result_topic] = None
 
     if subscribe_settle > 0:
-        time.sleep(subscribe_settle)
+        stop.wait(subscribe_settle)
+    if stop.is_set():
+        return _interrupted_result(gid)
 
     # 3. 发布 Goal
     goal_msg = _build_action_goal_msg(gid, goal, frame_id=frame_id)
@@ -284,7 +325,16 @@ def send_action(
     last_feedback_stamp: Optional[Tuple[int, int]] = None
 
     while True:
-        # 4a. 超时 → cancel + 返回失败
+        # 4a. 系统重置 → cancel + 返回失败。重置会在等这里退出之后才断开连接，
+        # 所以这时连接通常还在，cancel 能送到机器人。
+        if stop.is_set():
+            logger.warning("action_utils", f"系统重置，取消在途 Action: goal_id={gid}")
+            print(f"🛑 系统重置，取消在途 Action (goal_id={gid})")
+            if robot.is_connected():
+                cancel_action(robot, spec, goal_id=gid)
+            return _interrupted_result(gid)
+
+        # 4b. 超时 → cancel + 返回失败
         if time.time() - start > timeout:
             logger.warning("action_utils", f"Action 超时 {timeout}s，发送 cancel: goal_id={gid}")
             print(f"⏱ Action 超时 ({timeout}s)，发送 cancel")
@@ -356,7 +406,7 @@ def send_action(
                 print(f"❌ Action 失败: status={status_code}, err={err_msg}")
             return result
 
-        time.sleep(poll_interval)
+        stop.wait(poll_interval)
 
 
 def cancel_action(
