@@ -516,41 +516,69 @@ class FlowEngine:
         """
         errors: List[str] = []
         if "start" not in self.graph:
-            errors.append("缺少 'start' 字段：未指定起始节点")
+            errors.append("没有起点。选中要开始的那一块，在右侧属性里点「设为起点」。")
         elif self.graph["start"] not in self._nodes:
-            errors.append(f"起始节点 '{self.graph['start']}' 不存在于 nodes 列表中")
+            errors.append(
+                f"起点「{self.graph['start']}」已经不在图上。"
+                "选中还在的一块，点「设为起点」。"
+            )
 
         node_ids = set(self._nodes.keys())
         for node_id, node in self._nodes.items():
+            title = node.label or node_id
             if node.type not in _BUILTIN_TYPES and node.type not in self.handlers:
-                errors.append(f"节点 {node_id} 的类型 '{node.type}' 未注册 handler，且不是内置类型")
+                errors.append(
+                    f"「{title}」的类型「{node.type}」当前项目不能用。"
+                    "从左侧节点面板拖一个本项目有的功能块替换它，或确认没有选错项目。"
+                )
             if node.type == "condition":
                 if "var" not in node.params or "op" not in node.params:
-                    errors.append(f"condition 节点 {node_id} 缺少 params.var / params.op")
+                    errors.append(
+                        f"「{title}」还没填要判断的变量或比较符。"
+                        "选中这块，在右侧填上「变量名」和「比较符」。"
+                    )
                 elif node.params["op"] not in _CONDITION_OPS:
-                    errors.append(f"condition 节点 {node_id} 的 op '{node.params['op']}' 不受支持")
+                    errors.append(
+                        f"「{title}」的比较符「{node.params['op']}」不能用。"
+                        "改成 ==、!=、>、<、>=、<=、in、not_in、truthy、falsy 里的一个。"
+                    )
             if node.type == "parallel":
                 branches = self._parallel_branch_starts(node)
                 if not branches:
                     errors.append(
-                        f"parallel 节点 {node_id} 没有分支：请从「分支」端口拉线，"
-                        "或在 params.branches 里填写起点节点 id"
+                        f"「{title}」没有分支。从这块的「分支」端口拉线到各支路的第一块，"
+                        "或在参数 branches 里填上那些块的 id。"
                     )
                 for b in branches:
                     if b not in node_ids:
-                        errors.append(f"parallel 节点 {node_id} 的分支起点 '{b}' 不存在")
+                        errors.append(
+                            f"「{title}」的分支「{b}」不在图上。"
+                            "把这条支路改到还在的功能块，或删掉这条分支。"
+                        )
             if node.type == "wait_for_command" and "event_name" not in node.params:
-                errors.append(f"wait_for_command 节点 {node_id} 缺少 params.event_name")
+                errors.append(
+                    f"「{title}」还没选要等的命令。"
+                    "选中这块，在「等待的命令」里选一条。"
+                )
             if node.type == "fail_flow" and self._edges_by_source.get(node_id):
                 # 失败出边会把「判定失败」变成继续往下走，等于这块没放。
-                errors.append(f"流程失败节点 {node.label or node_id} 是终点，不能再连出边")
+                errors.append(
+                    f"「{title}」是终点，不能再往下连线。"
+                    "选中从它拉出去的线，按 Delete 删掉。"
+                )
 
         for src, edges in self._edges_by_source.items():
             if src not in node_ids:
-                errors.append(f"边的起点 '{src}' 不存在")
+                errors.append(
+                    f"有一条线从已经不在图上的「{src}」出发。"
+                    "选中这条线，按 Delete 删掉。"
+                )
             for e in edges:
                 if e.target not in node_ids:
-                    errors.append(f"边 {src} -> {e.target} 的终点不存在")
+                    errors.append(
+                        f"从「{src}」拉出的线指向已经不在图上的「{e.target}」。"
+                        "选中这条线按 Delete 删掉，再从还在的功能块重新拉。"
+                    )
 
         return errors
 
@@ -1098,7 +1126,10 @@ class FlowEngine:
         flow_id = node.params.get("flow")
         sub_graph = self.flow_loader(flow_id)
         if not sub_graph:
-            return False, f"子流程 '{flow_id}' 未找到"
+            return False, (
+                f"子流程「{flow_id}」还没保存，演练找不到它。"
+                "先保存这张子流程，或在演练请求的 subflows 里带上还没保存的图。"
+            )
         sub_engine = FlowEngine(
             sub_graph, handlers=self.handlers, pause_event=self.pause_event,
             stop_event=self.stop_event, on_event=self.on_event,

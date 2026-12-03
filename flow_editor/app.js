@@ -48,6 +48,8 @@
     zoom: 1,                  // 画布缩放比，1 = 100%
     dryrunActive: false,
     dryrunAbort: null,
+    proposal: null,           // 正在预览的修改提案；接受前不写入保存
+    draftSubflows: {},        // 提案里新建、尚未保存的子流程，演练时一并提交
   };
 
   // ── 功能区块配色 ────────────────────────────────────────────────────────
@@ -487,6 +489,7 @@
     if (!state.loginRequired) return;
     var rules = [
       ["#btn-save", canEditProject("edit_flow"), "edit_flow", "改流程图"],
+      ["#btn-proposal", canEditProject("edit_flow"), "edit_flow", "改流程图"],
       ["#btn-flow-enabled", canEditProject("edit_flow"), "edit_flow", "改流程图"],
       ["#btn-new-flow", canEditProject("edit_flow"), "edit_flow", "改流程图"],
       ["#btn-dryrun", can("dryrun"), "dryrun", "演练"],
@@ -690,6 +693,23 @@
     updateUnsavedUi();
     $("#btn-export").addEventListener("click", openFlowExport);
     $("#btn-validate").addEventListener("click", validateFlow);
+    $("#btn-proposal").addEventListener("click", function () {
+      var input = $("#proposal-file");
+      if (input) input.click();
+    });
+    $("#proposal-file").addEventListener("change", function (e) {
+      var file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (file) loadProposalFile(file);
+    });
+    $("#btn-proposal-accept").addEventListener("click", acceptAllProposalOps);
+    $("#btn-proposal-reject").addEventListener("click", function () { closeProposal(false); });
+    $("#btn-proposal-fold").addEventListener("click", function () {
+      var bar = $("#proposal-bar");
+      if (!bar) return;
+      var folded = bar.classList.toggle("folded");
+      this.textContent = folded ? "展开" : "收起";
+    });
     $("#btn-dryrun").addEventListener("click", doDryRun);
     $("#btn-poses").addEventListener("click", openPoseEditor);
     $("#btn-run-panel").addEventListener("click", openRunControl);
@@ -1007,10 +1027,10 @@
 
       var head = document.createElement("div");
       head.className = "palette-scope palette-scope-" + section.key;
-      head.innerHTML = "<span class='palette-scope-title'></span>" +
-                       "<span class='palette-scope-note'></span>";
-      head.querySelector(".palette-scope-title").textContent = section.title;
-      head.querySelector(".palette-scope-note").textContent = section.note;
+      head.innerHTML = "<span class='palette-scope-title'></span>";
+      var titleEl = head.querySelector(".palette-scope-title");
+      titleEl.textContent = section.title;
+      bindTip(titleEl, section.note);
       list.appendChild(head);
 
       cats.sort().forEach(function (cat) {
@@ -1544,9 +1564,14 @@
     return Math.round((Number(v) || 0) / GRID) * GRID;
   }
 
+  function viewGraph() {
+    if (state.proposal && state.proposal.previewGraph) return state.proposal.previewGraph;
+    return state.graph;
+  }
+
   function syncCanvasSize() {
     var maxX = CANVAS_MIN_W, maxY = CANVAS_MIN_H;
-    (state.graph.nodes || []).forEach(function (n) {
+    (viewGraph().nodes || []).forEach(function (n) {
       maxX = Math.max(maxX, (n.x || 0) + 240 + CANVAS_PAD);
       maxY = Math.max(maxY, (n.y || 0) + 140 + CANVAS_PAD);
     });
@@ -1577,11 +1602,12 @@
     if (wrapper) {
       wrapper.classList.toggle("dir-tb", flowDirection() === "TB");
       wrapper.classList.toggle("dir-lr", flowDirection() === "LR");
+      wrapper.classList.toggle("proposal-open", !!(state.proposal && state.proposal.previewGraph));
     }
     updateDirectionButton();
 
     var neighbors = focusNeighbors();
-    state.graph.nodes.forEach(function (node) {
+    viewGraph().nodes.forEach(function (node) {
       var el = renderNodeEl(node);
       if (neighbors[node.id]) el.classList.add("node-neighbor");
       nodeLayer.appendChild(el);
@@ -1600,6 +1626,9 @@
     var el = document.createElement("div");
     el.className = "flow-node" + (isNodeSelected(node.id) ? " selected" : "");
     if (node._runStatus) el.className += " status-" + node._runStatus;
+    var proposalMark = state.proposal && state.proposal.marks && state.proposal.marks[node.id];
+    if (proposalMark) el.className += " proposal-" + proposalMark;
+    if (reviewItemsFor(node.id).length) el.className += " needs-review";
     el.style.left = node.x + "px";
     el.style.top = node.y + "px";
     // 分类色以 CSS 变量下发，具体画成左侧色条还是标题文字颜色由 style.css 决定
@@ -1725,7 +1754,7 @@
     var ctx = routeContext();
     var focus = focusNodeSet();
     svg.classList.toggle("has-focus", !!focus);
-    state.graph.edges.forEach(function (edge) {
+    viewGraph().edges.forEach(function (edge) {
       var path = edgePathEl(edge, ctx, focus);
       if (path) svg.appendChild(path);
     });
@@ -1755,7 +1784,7 @@
     var focus = focusNodeSet();
     var out = {};
     if (!focus) return out;
-    (state.graph.edges || []).forEach(function (e) {
+    (viewGraph().edges || []).forEach(function (e) {
       if (focus[e.source] && !focus[e.target]) out[e.target] = true;
       if (focus[e.target] && !focus[e.source]) out[e.source] = true;
     });
@@ -1795,17 +1824,20 @@
   function parallelBranchLinks() {
     var links = [];
     var covered = {};
-    (state.graph.edges || []).forEach(function (e) {
+    var shown = viewGraph();
+    (shown.edges || []).forEach(function (e) {
       if (e.branch === "branch") covered[e.source + "->" + e.target] = true;
     });
-    state.graph.nodes.forEach(function (node) {
+    (shown.nodes || []).forEach(function (node) {
       if (node.type !== "parallel") return;
       var branches = node.params ? node.params.branches : null;
       if (typeof branches === "string") {
         try { branches = JSON.parse(branches); } catch (e) { return; }
       }
       if (!branches || !branches.length) return;
-      var valid = branches.filter(function (b) { return !!findNode(b); });
+      var valid = branches.filter(function (b) {
+        return (shown.nodes || []).some(function (n) { return n.id === b; });
+      });
       valid.forEach(function (targetId, i) {
         if (covered[node.id + "->" + targetId]) return;
         links.push({
@@ -1860,7 +1892,7 @@
     var boxes = {};
     var canon = [];
     var minX = Infinity, maxX = -Infinity;
-    state.graph.nodes.forEach(function (n) {
+    viewGraph().nodes.forEach(function (n) {
       var b = nodeBox(n.id);
       if (!b) return;
       boxes[n.id] = b;
@@ -2640,11 +2672,8 @@
     box.className = "ctx-vars";
     var title = document.createElement("h4");
     title.textContent = "流程变量";
+    bindTip(title, "这里列出本图正在用的变量，以及同项目里 protected、public 的变量。设置变量可以下拉选择，也可以直接输入。没单独指定类型时，按 protected 写入流程的 var_scope。private 仅当前流程；protected 当前流程、同项目流程和子流程可以访问，改完立刻可见；public 所有流程都可以访问。数字直接填 1，文本直接填 abc，不用加引号。改完要点保存。");
     box.appendChild(title);
-    var hint = document.createElement("p");
-    hint.className = "hint";
-    hint.textContent = "这里列出本图正在用的变量，以及同项目里 protected、public 的变量。设置变量可以下拉选择，也可以直接输入。没单独指定类型时，按 protected 写入流程的 var_scope。private 仅当前流程；protected 当前流程、同项目流程和子流程可以访问，改完立刻可见；public 所有流程都可以访问。数字直接填 1，文本直接填 abc，不用加引号。改完要点保存。";
-    box.appendChild(hint);
 
     var sources = localVariableSources();
     Object.keys(sources).sort().forEach(function (key) {
@@ -2832,6 +2861,7 @@
     });
     startRow.appendChild(startBtn);
     body.appendChild(startRow);
+    appendReviewItems(body, node);
 
     (schema.fields || []).forEach(function (field) {
       if (field.name === "var" && (node.type === "set_variable" || node.type === "condition")) {
@@ -2867,14 +2897,7 @@
         markDirty();
         renderCanvas();   // params.branches 改了要重画并行分支线
       }, field.options);
-      if (field.hint && (field.name === "success_field" || field.name === "success_value")) {
-        bindLabelTip(row, field.hint);
-      } else if (field.hint) {
-        var hint = document.createElement("div");
-        hint.className = "field-hint";
-        hint.textContent = field.hint;
-        row.appendChild(hint);
-      }
+      if (field.hint) bindLabelTip(row, field.hint);
       body.appendChild(row);
     });
 
@@ -3084,10 +3107,8 @@
       renderInspector();
     });
     row.appendChild(input);
-    var hint = document.createElement("div");
-    hint.className = "field-hint";
-    hint.textContent = "可直接输入，也可下拉选择本图能用的变量。新名字会记进流程变量，可见性默认是 protected。";
-    row.appendChild(hint);
+    bindLabelTip(row, field.hint ||
+      "可直接输入，也可下拉选择本图能用的变量。新名字会记进流程变量，可见性默认是 protected。");
     return row;
   }
 
@@ -3120,12 +3141,15 @@
     if (tip) tip.hidden = true;
   }
 
+  function bindTip(el, text) {
+    if (!el || !text) return;
+    el.classList.add("has-tip");
+    el.addEventListener("mouseenter", function () { showFieldTip(el, text); });
+    el.addEventListener("mouseleave", hideFieldTip);
+  }
+
   function bindLabelTip(row, text) {
-    var label = row.querySelector("label");
-    if (!label || !text) return;
-    label.classList.add("has-tip");
-    label.addEventListener("mouseenter", function () { showFieldTip(label, text); });
-    label.addEventListener("mouseleave", hideFieldTip);
+    bindTip(row.querySelector("label"), text);
   }
 
   function makeField(type, labelText, value, readOnly, onChange, options) {
@@ -3567,9 +3591,271 @@
     });
   }
 
+  function reviewItemsFor(nodeId) {
+    var fromGraph = (state.graph.review_items || []).filter(function (item) {
+      return item && item.node === nodeId;
+    });
+    var fromProposal = [];
+    if (state.proposal) {
+      fromProposal = (state.proposal.review_items || []).filter(function (item) {
+        return item && item.node === nodeId;
+      });
+    }
+    return fromGraph.concat(fromProposal);
+  }
+
+  function appendReviewItems(body, node) {
+    var items = (state.graph.review_items || []).filter(function (item) {
+      return item && item.node === node.id;
+    });
+    if (!items.length) return;
+    var box = document.createElement("div");
+    box.className = "field-row";
+    var title = document.createElement("div");
+    title.className = "field-hint";
+    title.textContent = "待核对";
+    box.appendChild(title);
+    items.forEach(function (item, index) {
+      var row = document.createElement("div");
+      row.className = "proposal-op";
+      var text = document.createElement("span");
+      text.textContent = (item.field ? item.field + "：" : "") + (item.note || "这个值还没有出处");
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "已核对";
+      btn.addEventListener("click", function () {
+        captureUndo();
+        state.graph.review_items = (state.graph.review_items || []).filter(function (old) {
+          return old !== item;
+        });
+        markDirty();
+        renderCanvas();
+        renderInspector();
+      });
+      row.appendChild(text);
+      row.appendChild(btn);
+      box.appendChild(row);
+    });
+    body.appendChild(box);
+  }
+
+  function proposalUrl() {
+    return projectBase() + "/flows/" + encodeURIComponent(state.flowId || "tmp") + "/proposal";
+  }
+
+  function opText(op) {
+    if (!op) return "";
+    if (op.op === "add_node") return "添加「" + (op.label || op.id) + "」";
+    if (op.op === "remove_node") return "删除「" + op.id + "」";
+    if (op.op === "set_params") return "修改「" + op.id + "」的参数";
+    if (op.op === "set_label") return "重命名「" + op.id + "」";
+    if (op.op === "connect") return "连接 " + op.source + " → " + op.target;
+    if (op.op === "disconnect") return "断开 " + (op.id || (op.source + " → " + op.target));
+    if (op.op === "set_start") return "把「" + op.id + "」设为起点";
+    if (op.op === "create_subflow") return "附上未保存的子流程 " + (op.flow_id || op.flow || "");
+    return op.op || "未知操作";
+  }
+
+  function renderProposalBar() {
+    var bar = $("#proposal-bar");
+    if (!bar) return;
+    var proposal = state.proposal;
+    bar.hidden = !proposal;
+    if (!proposal) {
+      bar.classList.remove("folded");
+      var fold = $("#btn-proposal-fold");
+      if (fold) fold.textContent = "收起";
+      return;
+    }
+    $("#proposal-summary").textContent = proposal.summary || "修改提案";
+    var list = $("#proposal-ops");
+    list.innerHTML = "";
+    (proposal.ops || []).forEach(function (op, index) {
+      var row = document.createElement("div");
+      row.className = "proposal-op";
+      var text = document.createElement("span");
+      text.textContent = opText(op) + (op.reason ? "（" + op.reason + "）" : "");
+      var accept = document.createElement("button");
+      accept.type = "button";
+      accept.textContent = "接受";
+      accept.addEventListener("click", function () { acceptProposalOp(index); });
+      var reject = document.createElement("button");
+      reject.type = "button";
+      reject.textContent = "拒绝";
+      reject.addEventListener("click", function () { rejectProposalOp(index); });
+      row.appendChild(text);
+      row.appendChild(accept);
+      row.appendChild(reject);
+      list.appendChild(row);
+    });
+  }
+
+  function absorbAppliedGraph(serverGraph, subflows) {
+    var keep = {
+      layout: state.graph.layout,
+      enabled: state.graph.enabled,
+      id: state.graph.id,
+      name: state.graph.name,
+      description: state.graph.description,
+      role: state.graph.role,
+      context_vars: state.graph.context_vars,
+      var_scope: state.graph.var_scope,
+    };
+    var next = normalizeGraph(Object.assign({}, serverGraph, keep));
+    next.review_items = serverGraph.review_items || state.graph.review_items || [];
+    state.graph = next;
+    Object.keys(subflows || {}).forEach(function (id) {
+      state.draftSubflows[id] = subflows[id];
+    });
+  }
+
+  function mergeReviewItems(items) {
+    var list = (state.graph.review_items || []).slice();
+    (items || []).forEach(function (item) {
+      var dup = list.some(function (old) {
+        return old.node === item.node && old.field === item.field && old.note === item.note;
+      });
+      if (!dup) list.push(item);
+    });
+    state.graph.review_items = list;
+  }
+
+  function closeProposal(accepted) {
+    state.proposal = null;
+    renderProposalBar();
+    renderCanvas();
+    renderInspector();
+    if (accepted) {
+      log("提案已接受。改动还在画布上，要点保存才会写入服务器。", "success");
+      setStatus("提案已接受，尚未保存", "ok");
+    } else {
+      log("已放弃这份提案", "info");
+      setStatus("已放弃提案");
+    }
+  }
+
+  function refreshProposalPreview() {
+    var proposal = state.proposal;
+    if (!proposal || !(proposal.ops || []).length) {
+      if (proposal) closeProposal(true);
+      return;
+    }
+    api(proposalUrl(), "POST", {
+      graph: currentGraphPayload(),
+      proposal: proposal,
+      check_hash: proposal.checkHash !== false,
+    }).then(function (res) {
+      if (!res.success) {
+        (res.errors || [res.message]).forEach(function (e) { if (e) log("提案: " + e, "failure"); });
+        setStatus("提案不能套用", "error");
+        state.proposal = null;
+        renderProposalBar();
+        renderCanvas();
+        return;
+      }
+      var wrapped = Object.assign({}, res.graph, {
+        layout: state.graph.layout,
+        enabled: state.graph.enabled,
+        role: state.graph.role,
+        name: state.graph.name,
+        description: state.graph.description,
+      });
+      proposal.previewGraph = normalizeGraph(wrapped);
+      proposal.marks = res.marks || {};
+      proposal.base_hash = proposal.base_hash || res.base_hash;
+      renderProposalBar();
+      renderCanvas();
+      setStatus(proposal.summary || "正在预览提案");
+    });
+  }
+
+  function loadProposalFile(file) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var proposal;
+      try { proposal = JSON.parse(reader.result); }
+      catch (e) {
+        log("提案不是合法的 JSON", "failure");
+        return;
+      }
+      if (!proposal || !Array.isArray(proposal.ops)) {
+        if (proposal && Array.isArray(proposal.nodes)) {
+          log("这是流程图，不是修改提案。提案文件里要有 ops 数组，每一项是 add_node、connect 这样的操作。", "failure");
+        } else {
+          log("提案文件里要有 ops 数组，每一项是 add_node、connect 这样的操作。", "failure");
+        }
+        return;
+      }
+      state.proposal = {
+        base_hash: proposal.base_hash || "",
+        summary: proposal.summary || "",
+        ops: proposal.ops,
+        review_items: proposal.review_items || [],
+        checkHash: true,
+        previewGraph: null,
+        marks: {},
+      };
+      refreshProposalPreview();
+    };
+    reader.readAsText(file);
+  }
+
+  function acceptProposalOp(index, andThen) {
+    var proposal = state.proposal;
+    if (!proposal || !proposal.ops[index]) {
+      if (andThen) andThen(false);
+      return;
+    }
+    var op = proposal.ops[index];
+    captureUndo();
+    api(proposalUrl(), "POST", {
+      graph: currentGraphPayload(),
+      apply: true,
+      op: op,
+    }).then(function (res) {
+      if (!res.success) {
+        log("接受失败: " + (res.message || ""), "failure");
+        undoEdit();
+        if (andThen) andThen(false);
+        return;
+      }
+      absorbAppliedGraph(res.graph, res.subflows);
+      mergeReviewItems((proposal.review_items || []).filter(function (item) {
+        return item.node === op.id || item.node === op.source || item.node === op.target;
+      }));
+      proposal.ops.splice(index, 1);
+      proposal.checkHash = false;
+      markDirty();
+      renderInspector();
+      if (!proposal.ops.length) closeProposal(true);
+      else if (!andThen) refreshProposalPreview();
+      if (andThen) andThen(true);
+    });
+  }
+
+  function rejectProposalOp(index) {
+    var proposal = state.proposal;
+    if (!proposal) return;
+    proposal.ops.splice(index, 1);
+    proposal.checkHash = false;
+    if (!proposal.ops.length) closeProposal(false);
+    else refreshProposalPreview();
+  }
+
+  function acceptAllProposalOps() {
+    function step() {
+      if (!state.proposal || !state.proposal.ops.length) return;
+      acceptProposalOp(0, function (ok) {
+        if (ok && state.proposal && state.proposal.ops.length) step();
+      });
+    }
+    step();
+  }
+
   function validateFlow() {
     api(projectBase() + "/flows/" + encodeURIComponent(state.flowId || "tmp") + "/validate", "POST", {
       graph: currentGraphPayload(),
+      subflows: state.draftSubflows,
     }).then(function (res) {
       if (res.success) {
         log("校验通过，流程图结构正确", "success");
@@ -3724,6 +4010,7 @@
         graph: currentGraphPayload(),
         timeout: timeoutSec || 60,
         signals: signals || [],
+        subflows: state.draftSubflows || {},
       }),
     };
     if (abortCtl) opts.signal = abortCtl.signal;

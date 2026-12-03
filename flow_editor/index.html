@@ -26,6 +26,7 @@
   <button id="btn-save" title="保存当前流程到服务器">💾 保存</button>
   <span class="toolbar-sep" aria-hidden="true"></span>
   <button id="btn-validate" title="只检查流程图结构，不实际执行">✔ 校验</button>
+  <button id="btn-proposal" title="载入一份修改提案，在画布上预览后再逐条接受">提案</button>
   <button id="btn-dryrun" title="用 mock 机器人跑一遍；演练中再点一次即可取消">▶ 演练</button>
   <button id="btn-poses" title="查看/编辑导航点位坐标">📍 点位</button>
   <button id="btn-run-panel" class="danger" title="激活系统（START_WORKING）/ 模拟下发命令（作用于真实主程序，不是演练）">🤖 运行控制</button>
@@ -55,11 +56,23 @@
     <div id="palette-list"></div>
   </aside>
 
+  <div id="canvas-column">
+  <div id="proposal-bar" hidden>
+    <div id="proposal-head">
+      <div id="proposal-summary"></div>
+      <button id="btn-proposal-fold" type="button" title="收起后只留标题，画布让出整行">收起</button>
+      <button id="btn-proposal-accept" type="button">全部接受</button>
+      <button id="btn-proposal-reject" type="button">全部拒绝</button>
+    </div>
+    <div id="proposal-ops"></div>
+  </div>
+  <input id="proposal-file" type="file" accept="application/json,.json" hidden>
   <div id="canvas-wrapper">
     <div id="canvas-sizer"></div>
     <svg id="edge-layer"></svg>
     <div id="node-layer"></div>
     <svg id="edge-highlight"></svg>
+  </div>
   </div>
 
   <aside id="inspector">

@@ -1,0 +1,35 @@
+{
+  "flow_id": "zhanting_unload_ready",
+  "base_hash": "437a056c807da3ea4b68d0d4549e927c1aa32f922177e01a9634408606a46220",
+  "summary": "展厅取瓶子：在起点旁边加一块演练可跳过的 1 秒延时，用来试提案预览",
+  "ops": [
+    {
+      "op": "add_node",
+      "id": "proposal_demo_delay",
+      "type": "delay",
+      "label": "提案测试：延时 1 秒",
+      "params": {
+        "seconds": 1,
+        "skip_in_dryrun": true
+      },
+      "x": 320,
+      "y": 40,
+      "reason": "只为看清新增块的绿框，接受前不会改保存的图"
+    },
+    {
+      "op": "connect",
+      "id": "e_proposal_demo",
+      "source": "init_iso",
+      "target": "proposal_demo_delay",
+      "when": "default",
+      "reason": "从「定容瓶尚未取走」拉一条线过来，起点会被标成改过"
+    }
+  ],
+  "review_items": [
+    {
+      "node": "proposal_demo_delay",
+      "field": "seconds",
+      "note": "这 1 秒只是演示，现场不需要就拒绝这一条"
+    }
+  ]
+}

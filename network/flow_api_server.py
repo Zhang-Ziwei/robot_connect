@@ -528,7 +528,7 @@ def _read_flow(adapter: Dict[str, Any], flow_id: str) -> Optional[Dict[str, Any]
 #: 保存时不能丢的元信息字段。role 尤其要紧：它标记一张图是子流程还是可独立运行的
 #: 入口，丢了会被当成入口，导致单入口项目报"同时激活了多份流程"而跑不起来。
 #: layout 是编辑器的流向（上→下 / 左→右），丢了就按坐标重新猜，可能和作者选的不一样。
-_META_FIELDS = ("id", "name", "description", "role", "layout")
+_META_FIELDS = ("id", "name", "description", "role", "layout", "review_items")
 
 
 def _keep_meta_fields(adapter: Dict[str, Any], flow_id: str, graph: Dict[str, Any]):
@@ -1190,9 +1190,57 @@ def _live_current_pose(robot_id: str) -> Dict[str, Any]:
         _close_live_robot(robot)
 
 
-def _validate_graph(graph: Dict[str, Any], adapter: Dict[str, Any]) -> List[str]:
-    """通用结构校验 + 项目自定义校验（adapter 可选提供 graph_validator）。"""
+def _field_is_blank(value: Any) -> bool:
+    return value is None or value == "" or value == []
+
+
+def _schema_field_errors(graph: Dict[str, Any], adapter: Dict[str, Any],
+                         extra_flow_ids: Optional[List[str]] = None) -> List[str]:
+    """必填参数没填、子流程还不存在时，告诉用户在属性面板里改哪一项。"""
+    schemas: Dict[str, Any] = {}
+    schemas.update(BUILTIN_NODE_TYPE_SCHEMAS)
+    enabled = set(adapter.get("common_nodes") or COMMON_NODE_TYPE_SCHEMAS.keys())
+    schemas.update({k: v for k, v in COMMON_NODE_TYPE_SCHEMAS.items() if k in enabled})
+    schemas.update(adapter.get("project_node_schemas") or {})
+    known_flows = set(_flow_ids(adapter))
+    known_flows.update(extra_flow_ids or [])
+    errors: List[str] = []
+    for node in graph.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        schema = schemas.get(node.get("type")) or {}
+        title = node.get("label") or node.get("id") or "未命名"
+        params = node.get("params") or {}
+        for field in schema.get("fields") or []:
+            if not field.get("required"):
+                continue
+            # 引擎已经对条件和等待命令写了怎么改，这里不再重复。
+            if (node.get("type"), field.get("name")) in (
+                ("condition", "var"), ("condition", "op"),
+                ("wait_for_command", "event_name"),
+            ):
+                continue
+            if _field_is_blank(params.get(field.get("name"))):
+                label = field.get("label") or field.get("name")
+                errors.append(
+                    f"「{title}」的「{label}」还没填。"
+                    "选中这块，在右侧属性里填上后再校验。"
+                )
+        if node.get("type") == "sub_flow":
+            flow_id = str(params.get("flow") or "").strip()
+            if flow_id and flow_id not in known_flows:
+                errors.append(
+                    f"「{title}」要调用的子流程「{flow_id}」还不在本项目。"
+                    "从下拉框另选一张已保存的图；还没保存的子流程，演练时放在 subflows 里一起提交。"
+                )
+    return errors
+
+
+def _validate_graph(graph: Dict[str, Any], adapter: Dict[str, Any],
+                    extra_flow_ids: Optional[List[str]] = None) -> List[str]:
+    """通用结构校验 + 必填项说明 + 项目自定义校验。"""
     errors = validate_flow_graph(graph, known_handler_types=adapter["known_handler_types"])
+    errors.extend(_schema_field_errors(graph, adapter, extra_flow_ids))
     validator = adapter.get("graph_validator")
     if validator:
         try:
@@ -1237,6 +1285,7 @@ def _node_types_with_dynamic_options(project: str, adapter: Dict[str, Any]) -> D
     enabled_common = set(adapter.get("common_nodes") or COMMON_NODE_TYPE_SCHEMAS.keys())
     common_schemas = {k: v for k, v in COMMON_NODE_TYPE_SCHEMAS.items() if k in enabled_common}
 
+    from core.node_field_hints import fill_schema_hints
     schemas: Dict[str, Any] = {}
     for scope, source in (
         ("builtin", BUILTIN_NODE_TYPE_SCHEMAS),
@@ -1247,6 +1296,7 @@ def _node_types_with_dynamic_options(project: str, adapter: Dict[str, Any]) -> D
             schema["scope"] = scope
             if scope == "project":
                 schema["project"] = adapter.get("display_name", project)
+            fill_schema_hints(name, schema)
             schemas[name] = schema
 
     # 处理器还注册着（旧流程图要能跑），但不希望有人再拖到新图上的节点
@@ -2018,9 +2068,14 @@ def _dryrun_timeout_message(timeout: float, trace: List[Dict[str, Any]]) -> str:
         label = stuck.get("label") or stuck.get("type") or stuck.get("node_id")
         return (
             f"演练达到 {timeout}s 上限，节点「{label}」仍在执行。"
-            f"常见原因：导航/动作未在超时内返回结果。"
+            "打开这块把超时改短，或勾选「演练时跳过」。"
+            "若是导航或动作，确认 mock 能返回结果后再演练。"
         )
-    return f"演练达到 {timeout}s 上限，已安全停止"
+    return (
+        f"演练达到 {timeout}s 上限，已安全停止。"
+        "若卡在等待命令，检查演练参数里有没有这条命令；"
+        "若卡在延时，勾选「演练时跳过」。"
+    )
 
 
 def _as_signal_data(raw: Any) -> Dict[str, Any]:
@@ -2120,9 +2175,25 @@ def _cancel_active_dryrun() -> bool:
     return True
 
 
+def _draft_flow_loader(base_loader, drafts: Optional[Dict[str, Any]]):
+    """未保存的子流程优先。编辑器演练时把还在内存里的子图放进 drafts。"""
+    drafts = drafts or {}
+
+    def load(flow_id: str):
+        draft = drafts.get(flow_id)
+        if isinstance(draft, dict) and draft.get("nodes"):
+            return draft
+        if base_loader is None:
+            return None
+        return base_loader(flow_id)
+
+    return load
+
+
 def _run_dryrun(adapter: Dict[str, Any], graph: Dict[str, Any], timeout: float = 60.0,
                 event_sink: Optional[Any] = None,
-                signals: Optional[List[Any]] = None) -> Dict[str, Any]:
+                signals: Optional[List[Any]] = None,
+                subflows: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     用项目 adapter 提供的"临时机器人 + handler 注册表"跑一遍流程，最多跑 timeout 秒
     （演示循环流程时到时间即安全停止），返回逐节点执行轨迹。
@@ -2205,7 +2276,7 @@ def _run_dryrun(adapter: Dict[str, Any], graph: Dict[str, Any], timeout: float =
         engine = FlowEngine(
             graph, handlers=handlers, pause_event=pause_event, stop_event=stop_event,
             on_event=on_event, signal_bus=signal_bus,
-            flow_loader=getattr(dryrun_mod, "load_flow", None),
+            flow_loader=_draft_flow_loader(getattr(dryrun_mod, "load_flow", None), subflows),
         )
 
         # 参数化的流程（如 KAIAO 的每条命令一张图）真实运行时靠 HTTP 入参填充变量，
@@ -2292,6 +2363,7 @@ _PERM_POST = {
     "flow-save": Perm.EDIT_FLOW,           # flows/<id>
     "flow-enabled": Perm.EDIT_FLOW,        # flows/<id>/enabled
     "flow-validate": Perm.VIEW,            # 纯校验，无副作用
+    "flow-proposal": Perm.VIEW,            # 只预览或演算一条提案，不落盘
     "flow-dryrun": Perm.DRYRUN,
     "poses": Perm.EDIT_POSES,
     "current-pose": Perm.EDIT_POSES,       # 把机器人当前位姿写成点位
@@ -2314,7 +2386,7 @@ def _post_action_key(parts: List[str]) -> Optional[str]:
             return "control"
     if len(parts) == 4 and parts[1] == "flows":
         return {"enabled": "flow-enabled", "validate": "flow-validate",
-                "dryrun": "flow-dryrun"}.get(parts[3])
+                "dryrun": "flow-dryrun", "proposal": "flow-proposal"}.get(parts[3])
     return None
 
 
@@ -2702,11 +2774,39 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
                     })
 
                 if len(parts) == 4 and parts[3] == "validate":
-                    errors = _validate_graph(graph, adapter)
+                    subflows = body.get("subflows") if isinstance(body.get("subflows"), dict) else {}
+                    errors = _validate_graph(graph, adapter, extra_flow_ids=list(subflows))
                     return self._send_json({"success": len(errors) == 0, "errors": errors})
 
+                if len(parts) == 4 and parts[3] == "proposal":
+                    from core.flow_proposal import apply_one, preview_proposal
+                    proposal = body.get("proposal") if isinstance(body.get("proposal"), dict) else {}
+                    if body.get("apply"):
+                        result = apply_one(graph if isinstance(graph, dict) else {}, body.get("op") or {})
+                        return self._send_json({
+                            "success": result["ok"],
+                            "message": result["error"],
+                            "graph": result["graph"],
+                            "subflows": result["subflows"],
+                        }, 200 if result["ok"] else 400)
+                    preview = preview_proposal(
+                        graph if isinstance(graph, dict) else {},
+                        proposal,
+                        check_hash=body.get("check_hash", True) is not False,
+                    )
+                    return self._send_json({
+                        "success": preview["ok"],
+                        "errors": preview["errors"],
+                        "base_hash": preview["base_hash"],
+                        "graph": preview["graph"],
+                        "marks": preview["marks"],
+                        "subflows": preview["subflows"],
+                        "review_items": preview["review_items"],
+                    }, 200 if preview["ok"] else 400)
+
                 if len(parts) == 4 and parts[3] == "dryrun":
-                    errors = _validate_graph(graph, adapter)
+                    subflows = body.get("subflows") if isinstance(body.get("subflows"), dict) else {}
+                    errors = _validate_graph(graph, adapter, extra_flow_ids=list(subflows))
                     if errors:
                         return self._send_json({"success": False, "message": "流程校验未通过，无法演练", "errors": errors}, 400)
                     timeout = float(body.get("timeout", 60.0))
@@ -2716,6 +2816,7 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
                             adapter, graph, timeout=timeout,
                             event_sink=self._write_ndjson,
                             signals=body.get("signals"),
+                            subflows=subflows,
                         )
                     except Exception as e:  # noqa: BLE001
                         logger.exception_occurred(_LOG, "演练流式输出", e)

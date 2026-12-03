@@ -189,9 +189,16 @@ select, input[type="text"], input[type="number"], textarea {
 
 /* 背景网格点与吸附网格同间距（app.js 的 GRID），随缩放变大变小、随画布滚动，
    拖动功能块时能看出它会落在哪个格点上。 */
+#canvas-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 #canvas-wrapper {
   --grid: 20px;
-  flex: 1; position: relative; overflow: auto;
+  flex: 1; min-height: 0; position: relative; overflow: auto;
   background-color: var(--bg);
   background-image: radial-gradient(circle, #3a3d4c 1px, transparent 1.3px);
   background-size: calc(var(--grid) * var(--zoom, 1)) calc(var(--grid) * var(--zoom, 1));
@@ -901,5 +908,59 @@ button.no-perm {
 .modal-box.login-modal .modal-buttons button {
   flex: 1;
   padding: 8px 12px;
+}
+
+/* 修改提案停在画布上方，不盖住节点。列表过长时自己滚动，收起后只留一行。 */
+#proposal-bar {
+  flex: 0 1 auto;
+  max-height: 30vh;
+  overflow: auto;
+  padding: 8px 10px;
+  background: #2a3142;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+}
+#proposal-bar.folded { max-height: none; overflow: hidden; }
+#proposal-bar.folded #proposal-ops { display: none; }
+#proposal-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: sticky;
+  top: 0;
+  background: #2a3142;
+  padding-bottom: 4px;
+}
+#proposal-summary { flex: 1; font-weight: 600; min-width: 0; }
+.proposal-op {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 4px 0;
+  font-size: 12px;
+}
+.proposal-op span { flex: 1; }
+.flow-node.proposal-add { box-shadow: 0 0 0 2px #35c471; }
+.flow-node.proposal-remove { box-shadow: 0 0 0 2px #f2545b; opacity: 0.72; }
+.flow-node.proposal-change { box-shadow: 0 0 0 2px #f2c14e; }
+.flow-node.needs-review { position: relative; }
+.flow-node.needs-review::after {
+  content: "核";
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: #f2c14e;
+  color: #1e1f26;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+.canvas-wrapper.proposal-open #node-layer,
+#canvas-wrapper.proposal-open #node-layer,
+#canvas-wrapper.proposal-open #edge-layer {
+  pointer-events: none;
 }
 .modal-box.login-modal .modal-buttons button.primary { font-weight: 600; }
