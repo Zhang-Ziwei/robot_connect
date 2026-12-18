@@ -50,6 +50,8 @@
     dryrunAbort: null,
     proposal: null,           // 正在预览的修改提案；接受前不写入保存
     draftSubflows: {},        // 提案里新建、尚未保存的子流程，演练时一并提交
+    lastCheckError: "",
+    assistantSession: "",
   };
 
   // ── 功能区块配色 ────────────────────────────────────────────────────────
@@ -486,7 +488,7 @@
 
   /** 把按钮按当前角色置灰，并在 title 里说明原因，避免用户以为按钮坏了。 */
   function applyPermissionsToUi() {
-    if (!state.loginRequired) return;
+    if (!state.loginRequired) { updateAssistantSettingsUi(); return; }
     var rules = [
       ["#btn-save", canEditProject("edit_flow"), "edit_flow", "改流程图"],
       ["#btn-proposal", canEditProject("edit_flow"), "edit_flow", "改流程图"],
@@ -507,6 +509,7 @@
     });
     // 保存/激活按钮的常规 title 与禁用态由它统一算；no-perm 的会被跳过不覆盖
     updateUnsavedUi();
+    updateAssistantSettingsUi();
   }
 
   function doLoginOrLogout() {
@@ -687,6 +690,7 @@
                    function () { if (prev) $("#sel-flow").value = prev; });
     });
     $("#btn-new-flow").addEventListener("click", createNewFlow);
+    $("#btn-robots").addEventListener("click", openRobotsDialog);
     $("#btn-flow-enabled").addEventListener("click", toggleFlowEnabled);
     // 包一层：直接传 saveFlow 的话，click 事件对象会被当成 done 回调传进去
     $("#btn-save").addEventListener("click", function () { saveFlow(); });
@@ -710,6 +714,35 @@
       var folded = bar.classList.toggle("folded");
       this.textContent = folded ? "展开" : "收起";
     });
+    $("#tab-props").addEventListener("click", function () { setSideTab("props"); });
+    $("#tab-assistant").addEventListener("click", function () { setSideTab("assistant"); });
+    $("#btn-ask-graph").addEventListener("click", function () {
+      sendAssistant("解释当前这张图在做什么。", { intent: "explain" });
+    });
+    $("#btn-ask-node").addEventListener("click", function () {
+      if (!state.selectedNodeId) {
+        log("先在画布上选中一个功能块", "failure");
+        return;
+      }
+      sendAssistant("解释功能块 " + state.selectedNodeId + " 的参数和出口。", { intent: "explain" });
+    });
+    $("#btn-ask-error").addEventListener("click", function () {
+      if (!state.lastCheckError) {
+        log("还没有校验或演练的失败记录。先点校验或演练。", "failure");
+        return;
+      }
+      sendAssistant("为什么这次校验或演练失败了？\n" + state.lastCheckError, { intent: "explain" });
+    });
+    $("#btn-assistant-send").addEventListener("click", function () {
+      var input = $("#assistant-input");
+      var text = (input.value || "").trim();
+      if (!text) return;
+      input.value = "";
+      sendAssistant(text);
+    });
+    $("#btn-assistant-cancel").addEventListener("click", cancelAssistant);
+    initAssistantSettings();
+    refreshAssistantStatus();
     $("#btn-dryrun").addEventListener("click", doDryRun);
     $("#btn-poses").addEventListener("click", openPoseEditor);
     $("#btn-run-panel").addEventListener("click", openRunControl);
@@ -797,6 +830,7 @@
       renderInspector();
       log("已加载流程 '" + flowId + "'（" + state.graph.nodes.length + " 个节点）", "info");
       refreshOtherGraphs();
+      renderAssistantHistory();
     });
   }
 
@@ -937,6 +971,7 @@
     resetUndo();
     renderCanvas();
     renderInspector();
+    renderAssistantHistory();
   }
 
   function createNewFlow() {
@@ -955,6 +990,7 @@
       resetUndo();
       renderCanvas();
       renderInspector();
+      renderAssistantHistory();
       markDirty();   // 新流程还没落盘，标成未保存
       log("已创建新流程 '" + name + "'，记得点保存。" +
           (state.exclusiveEnabled
@@ -2899,6 +2935,9 @@
       }, field.options);
       if (field.hint) bindLabelTip(row, field.hint);
       body.appendChild(row);
+      if (node.type === "wait_for_command" && field.name === "event_name") {
+        body.appendChild(makeSignalOptionTools(node, field));
+      }
     });
 
     // 子流程节点：给一个直接跳进去编辑的入口。复杂功能块（比如 ConST 的装表）
@@ -3211,6 +3250,181 @@
     }
     row.appendChild(input);
     return row;
+  }
+
+  // ── 等待外部命令：给下拉框增删「外部值」选项 ─────────────────────────────
+  //
+  // 每个项目要等的外部值各不相同。这里把新名字写进该项目 robot_config.json 的
+  // flow_signals，下拉框立刻多一项；外部系统用 FLOW_SIGNAL 命令
+  // （params.event_name=名字）或直接用这个名字当 cmd_type 就能唤醒它。
+
+  function makeSignalOptionTools(node, field) {
+    var row = document.createElement("div");
+    row.className = "field-row signal-tools";
+    var allowed = canEditProject("edit_flow");
+
+    var addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.textContent = "＋ 添加外部值选项";
+    addBtn.title = "新增一个外部值：命令名（cmd_type）和 params 示例。写入 robot_config.json 的 flow_signals，同时出现在「运行控制」的模拟 HTTP 发送里";
+    addBtn.disabled = !allowed;
+    addBtn.addEventListener("click", function () { openSignalDialog(node, field, null); });
+    row.appendChild(addBtn);
+
+    var current = node.params.event_name;
+    var custom = field.custom_options || [];
+    if (current && custom.indexOf(current) >= 0) {
+      var editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.textContent = "✎ 修改「" + current + "」的 params";
+      editBtn.disabled = !allowed;
+      editBtn.addEventListener("click", function () { openSignalDialog(node, field, current); });
+      row.appendChild(editBtn);
+
+      var delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "danger";
+      delBtn.textContent = "－ 删除「" + current + "」";
+      delBtn.title = "只删下拉框和模拟发送模板里的自定义选项；已用到它的流程图节点不会被改动";
+      delBtn.disabled = !allowed;
+      delBtn.addEventListener("click", function () {
+        showModal({
+          title: "删除外部值选项",
+          message: "从本项目删除「" + current + "」？已经用到它的节点保持原值，但会显示为「当前配置中不存在」，模拟发送里的模板也会消失。",
+          buttons: [
+            { text: "删除", danger: true, action: function () {
+              api(projectBase() + "/flow-signals", "POST", { name: current, action: "remove" })
+                .then(function (res) {
+                  if (!res.success) { log("删除外部值失败: " + (res.message || ""), "failure"); return; }
+                  log(res.message, "success");
+                  refreshNodeTypes();
+                }).catch(function (e) { log("删除外部值异常: " + e.message, "failure"); });
+            } },
+            { text: "取消", action: null },
+          ],
+        });
+      });
+      row.appendChild(delBtn);
+    }
+    var tip = document.createElement("p");
+    tip.className = "hint";
+    tip.textContent = "外部系统发这个 cmd_type（或 cmd_type=\"FLOW_SIGNAL\" 加 params.event_name）就能唤醒本节点。";
+    row.appendChild(tip);
+    return row;
+  }
+
+  /**
+   * 添加 / 修改外部值：命令名 + params。
+   * 保存后写进 flow_signals，下拉框、演练默认入参、「运行控制」模拟 HTTP 发送模板同时更新。
+   * editName 非空表示修改已有的自定义外部值（命令名不可改）。
+   */
+  function openSignalDialog(node, field, editName) {
+    var customParams = (field && field.option_defaults) || {};
+    var builtin = ((field && field.options) || []).filter(function (n) {
+      return (field.custom_options || []).indexOf(n) < 0;
+    });
+
+    var content = document.createElement("div");
+    content.className = "signal-dialog";
+
+    var nameLabel = document.createElement("label");
+    nameLabel.textContent = "命令名（cmd_type）";
+    var nameIn = document.createElement("input");
+    nameIn.type = "text";
+    nameIn.className = "signal-name-input";
+    nameIn.placeholder = "例如 PLC_READY、BOX_ARRIVED";
+    nameIn.value = editName || "";
+    nameIn.disabled = !!editName;
+    nameLabel.appendChild(nameIn);
+    content.appendChild(nameLabel);
+
+    var paramLabel = document.createElement("label");
+    paramLabel.textContent = "params（JSON 对象，没有参数就写 {}）";
+    var paramIn = document.createElement("textarea");
+    paramIn.className = "signal-params-input";
+    paramIn.rows = 7;
+    paramIn.spellcheck = false;
+    var initial = editName ? (customParams[editName] || {}) : (node.params.dryrun_params || {});
+    paramIn.value = JSON.stringify(initial, null, 2);
+    paramLabel.appendChild(paramIn);
+    content.appendChild(paramLabel);
+
+    var preview = document.createElement("pre");
+    preview.className = "signal-preview";
+    content.appendChild(preview);
+    var err = document.createElement("p");
+    err.className = "pose-errors";
+    content.appendChild(err);
+
+    function parseParams() {
+      var text = paramIn.value.trim() || "{}";
+      var parsed;
+      try { parsed = JSON.parse(text); } catch (e) { return { error: "params 不是合法 JSON: " + e.message }; }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { error: "params 必须是 JSON 对象，例如 {\"box_id\": 1}" };
+      }
+      return { value: parsed };
+    }
+    function refreshPreview() {
+      var p = parseParams();
+      preview.textContent = p.error
+        ? p.error
+        : "将出现在「模拟 HTTP 发送」里：\n" + JSON.stringify({
+          cmd_id: (nameIn.value.trim() || "NAME") + "_001",
+          cmd_type: nameIn.value.trim() || "NAME",
+          params: p.value,
+        }, null, 2);
+    }
+    nameIn.addEventListener("input", refreshPreview);
+    paramIn.addEventListener("input", refreshPreview);
+    refreshPreview();
+
+    showModal({
+      title: editName ? "修改外部值「" + editName + "」" : "添加外部值",
+      message: "命令名就是外部系统要发的 cmd_type；params 是示例入参，会用在演练默认入参和「运行控制」的模拟 HTTP 发送模板里。",
+      content: content,
+      wide: true,
+      buttons: [
+        { text: editName ? "保存" : "添加", primary: true, keepOpen: true, action: function (close) {
+          var name = nameIn.value.trim();
+          if (!name) { err.textContent = "命令名不能为空"; return; }
+          if (!editName && builtin.indexOf(name) >= 0) {
+            err.textContent = "「" + name + "」是本项目内置命令，直接在下拉框选它即可"; return;
+          }
+          var p = parseParams();
+          if (p.error) { err.textContent = p.error; return; }
+          api(projectBase() + "/flow-signals", "POST", { name: name, action: "add", params: p.value })
+            .then(function (res) {
+              if (!res.success) { err.textContent = res.message || "保存失败"; return; }
+              close();
+              log(res.message + "（写入 " + (res.path || "robot_config.json") + "，模拟 HTTP 发送模板同步更新）", "success");
+              captureUndo();
+              node.params.event_name = name;
+              node.params.dryrun_params = JSON.parse(JSON.stringify(p.value));
+              markDirty();
+              renderCanvas();
+              refreshNodeTypes();
+            }).catch(function (e) { err.textContent = "请求异常: " + e.message; });
+        } },
+        { text: "取消", action: null },
+      ],
+    });
+    setTimeout(function () { (editName ? paramIn : nameIn).focus(); }, 0);
+  }
+
+  /** 当前项目可选的机器人编号（后端按本项目 robot_config 生成，和节点上的 robot_id 下拉框同源）。 */
+  function robotChoices() {
+    var types = state.nodeTypes || {};
+    var names = Object.keys(types);
+    for (var i = 0; i < names.length; i++) {
+      var fields = (types[names[i]] && types[names[i]].fields) || [];
+      for (var j = 0; j < fields.length; j++) {
+        if (fields[j].options_source === "robots" && fields[j].options && fields[j].options.length) {
+          return fields[j].options.slice();
+        }
+      }
+    }
+    return [];
   }
 
   // ── 7. 工具栏动作：保存 / 校验 / 演练 ───────────────────────────────────
@@ -3656,6 +3870,44 @@
     return op.op || "未知操作";
   }
 
+  var EVIDENCE_KIND_TEXT = {
+    existing_config: "项目配置",
+    existing_flow: "图上原值",
+    user_answer: "你的回答",
+    user_message: "你的原话",
+    derived: "由已核验的值算出",
+    document: "接口文档",
+  };
+
+  /** 每条操作后面标出：哪些现场数值有出处，哪些要用户核对。 */
+  function appendEvidenceBadges(textEl, proposal, op) {
+    var proven = (op.evidence || []).filter(function (item) { return item && item.verified === true; });
+    var touched = op.params ? Object.keys(op.params) : null;
+    var open = (proposal.review_items || []).filter(function (item) {
+      if (!item || (item.node !== op.id && item.node !== op.source && item.node !== op.target)) return false;
+      return !touched || !item.field || touched.indexOf(item.field) >= 0;
+    });
+    if (proven.length) {
+      var ok = document.createElement("span");
+      ok.className = "evidence-badge ok";
+      ok.textContent = " ✓ 有出处 " + proven.length;
+      ok.title = proven.map(function (item) {
+        var quote = item.quote ? "：「" + item.quote + "」" : (item.ref ? "：" + item.ref : "");
+        return (item.field ? item.field + " ← " : "") + (EVIDENCE_KIND_TEXT[item.kind] || item.kind) + quote;
+      }).join("\n");
+      textEl.appendChild(ok);
+    }
+    if (open.length) {
+      var warn = document.createElement("span");
+      warn.className = "evidence-badge warn";
+      warn.textContent = " ⚠ 待核对 " + open.map(function (item) { return item.field || "整块"; }).join("、");
+      warn.title = open.map(function (item) {
+        return (item.field ? item.field + "＝" + item.value + "：" : "") + (item.note || "这个值还没有出处");
+      }).join("\n");
+      textEl.appendChild(warn);
+    }
+  }
+
   function renderProposalBar() {
     var bar = $("#proposal-bar");
     if (!bar) return;
@@ -3675,6 +3927,7 @@
       row.className = "proposal-op";
       var text = document.createElement("span");
       text.textContent = opText(op) + (op.reason ? "（" + op.reason + "）" : "");
+      appendEvidenceBadges(text, proposal, op);
       var accept = document.createElement("button");
       accept.type = "button";
       accept.textContent = "接受";
@@ -3762,6 +4015,8 @@
       });
       proposal.previewGraph = normalizeGraph(wrapped);
       proposal.marks = res.marks || {};
+      if (res.ops && res.ops.length === proposal.ops.length) proposal.ops = res.ops;
+      if (res.review_items) proposal.review_items = res.review_items;
       proposal.base_hash = proposal.base_hash || res.base_hash;
       renderProposalBar();
       renderCanvas();
@@ -3812,6 +4067,7 @@
       graph: currentGraphPayload(),
       apply: true,
       op: op,
+      session_id: proposal.session_id || "",
     }).then(function (res) {
       if (!res.success) {
         log("接受失败: " + (res.message || ""), "failure");
@@ -3820,8 +4076,11 @@
         return;
       }
       absorbAppliedGraph(res.graph, res.subflows);
+      // 没有出处的值，服务器已经随这条操作写进 res.graph.review_items；这里只补助手主动标出的项。
       mergeReviewItems((proposal.review_items || []).filter(function (item) {
-        return item.node === op.id || item.node === op.source || item.node === op.target;
+        if (item.origin !== "assistant_flag") return false;
+        if (item.node !== op.id && item.node !== op.source && item.node !== op.target) return false;
+        return !op.params || !item.field || Object.prototype.hasOwnProperty.call(op.params, item.field);
       }));
       proposal.ops.splice(index, 1);
       proposal.checkHash = false;
@@ -3852,6 +4111,701 @@
     step();
   }
 
+  function setSideTab(which) {
+    var assistant = which === "assistant";
+    var props = $("#tab-props");
+    var tab = $("#tab-assistant");
+    if (props) props.classList.toggle("on", !assistant);
+    if (tab) tab.classList.toggle("on", assistant);
+    var body = $("#inspector-body");
+    var pane = $("#assistant-pane");
+    if (body) body.hidden = assistant;
+    if (pane) pane.hidden = !assistant;
+  }
+
+  function refreshAssistantStatus() {
+    return fetch("/api/assistant/status", { cache: "no-store", headers: authHeaders() })
+      .then(function (resp) { return resp.json(); })
+      .then(function (res) {
+        var tab = $("#tab-assistant");
+        if (!tab) return;
+        tab.hidden = false;
+        if (!res.enabled) {
+          var off = $("#assistant-notice");
+          if (off) off.textContent = "助手还没启用。维护者点下方「接口配置」勾选启用并保存，然后启动助手进程。";
+          return;
+        }
+        var notice = $("#assistant-notice");
+        if (!notice) return;
+        if (!res.reachable) {
+          notice.textContent = "助手已在配置里打开，但服务没启动。在仓库目录运行 python -m flow_assistant。";
+          return;
+        }
+        var seen = false;
+        try { seen = sessionStorage.getItem("assistantCloudNotice") === "1"; } catch (e) {}
+        notice.textContent = seen ? "" : (res.cloud_notice || "");
+        try { sessionStorage.setItem("assistantCloudNotice", "1"); } catch (e) {}
+      })
+      .catch(function () {
+        var tab = $("#tab-assistant");
+        if (tab) tab.hidden = true;
+      });
+  }
+
+  var ASSISTANT_HISTORY_KEY = "flowAssistantHistory";
+  var ASSISTANT_HISTORY_LIMIT = 20;
+
+  function assistantHistoryKey(project, flowId) {
+    return (project || "") + "\n" + (flowId || "");
+  }
+
+  function readAssistantHistory() {
+    try {
+      var all = JSON.parse(window.localStorage.getItem(ASSISTANT_HISTORY_KEY) || "{}");
+      return all && typeof all === "object" ? all : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function assistantTurns(project, flowId) {
+    var list = readAssistantHistory()[assistantHistoryKey(project, flowId)];
+    return Array.isArray(list) ? list : [];
+  }
+
+  function writeAssistantTurns(project, flowId, list) {
+    var all = readAssistantHistory();
+    var key = assistantHistoryKey(project, flowId);
+    if (!list.length) delete all[key];
+    else all[key] = list.slice(-ASSISTANT_HISTORY_LIMIT);
+    try { window.localStorage.setItem(ASSISTANT_HISTORY_KEY, JSON.stringify(all)); } catch (e) {}
+  }
+
+  function saveAssistantRecord(project, flowId, record) {
+    var list = assistantTurns(project, flowId).filter(function (item) { return item.id !== record.id; });
+    list.push({
+      id: record.id,
+      question: record.question || "",
+      answer: record.answer || "",
+      folded: !!record.folded,
+    });
+    writeAssistantTurns(project, flowId, list);
+  }
+
+  function renderAssistantHistory() {
+    var logEl = $("#assistant-log");
+    if (!logEl) return;
+    logEl.innerHTML = "";
+    var list = assistantTurns(state.project, state.flowId);
+    if (list.length > ASSISTANT_HISTORY_LIMIT) {
+      list = list.slice(-ASSISTANT_HISTORY_LIMIT);
+      writeAssistantTurns(state.project, state.flowId, list);
+    }
+    list.forEach(function (item) {
+      appendAssistantTurn(item.question, item);
+    });
+  }
+
+  function linkifyAnswer(el, text) {
+    el.innerHTML = "";
+    var ids = {};
+    (state.graph.nodes || []).forEach(function (node) { ids[node.id] = true; });
+    var keys = Object.keys(ids).sort(function (a, b) { return b.length - a.length; });
+    if (!keys.length) {
+      el.textContent = text;
+      return;
+    }
+    var re = new RegExp("(" + keys.map(function (id) {
+      return id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }).join("|") + ")");
+    text.split(re).forEach(function (part) {
+      if (!ids[part]) {
+        el.appendChild(document.createTextNode(part));
+        return;
+      }
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "node-link";
+      btn.textContent = part;
+      btn.addEventListener("click", function () { selectNode(part); });
+      el.appendChild(btn);
+    });
+  }
+
+  function appendAssistantTurn(question, saved) {
+    var logEl = $("#assistant-log");
+    var turn = document.createElement("article");
+    turn.className = "assistant-turn";
+    var recordId = (saved && saved.id) || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
+    turn.dataset.recordId = recordId;
+    turn.dataset.answer = (saved && saved.answer) || "";
+    var asked = document.createElement("div");
+    asked.className = "assistant-question";
+    asked.textContent = question;
+    var answer = document.createElement("div");
+    answer.className = "assistant-answer" + (saved && saved.folded ? " folded" : "");
+    var tools = document.createElement("div");
+    tools.className = "assistant-answer-tools";
+    var fold = document.createElement("button");
+    fold.type = "button";
+    fold.className = "assistant-fold";
+    fold.textContent = saved && saved.folded ? "展开" : "收起";
+    var remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "assistant-delete";
+    remove.textContent = "删除";
+    var body = document.createElement("div");
+    body.className = "assistant-answer-body";
+    var project = state.project;
+    var flowId = state.flowId;
+    var dropped = false;
+    function persist() {
+      if (dropped) return;
+      saveAssistantRecord(project, flowId, {
+        id: recordId,
+        question: question,
+        answer: turn.dataset.answer || "",
+        folded: answer.classList.contains("folded"),
+      });
+    }
+    fold.addEventListener("click", function () {
+      var folded = answer.classList.toggle("folded");
+      fold.textContent = folded ? "展开" : "收起";
+      persist();
+    });
+    remove.addEventListener("click", function () {
+      dropped = true;
+      var list = assistantTurns(project, flowId).filter(function (item) { return item.id !== recordId; });
+      writeAssistantTurns(project, flowId, list);
+      turn.remove();
+    });
+    var extras = document.createElement("div");
+    extras.className = "assistant-extras";
+    var textEl = document.createElement("div");
+    textEl.className = "assistant-text";
+    body.appendChild(extras);
+    body.appendChild(textEl);
+    body.extrasEl = extras;
+    body.textEl = textEl;
+    body.openCards = [];
+    if (saved && saved.answer) linkifyAnswer(textEl, saved.answer);
+    tools.appendChild(fold);
+    tools.appendChild(remove);
+    answer.appendChild(tools);
+    answer.appendChild(body);
+    turn.appendChild(asked);
+    turn.appendChild(answer);
+    logEl.appendChild(turn);
+    logEl.scrollTop = logEl.scrollHeight;
+    if (!saved) persist();
+    body.persistAnswer = function (text) {
+      turn.dataset.answer = text || "";
+      persist();
+      var live = document.querySelector('.assistant-turn[data-record-id="' + recordId + '"] .assistant-answer-body');
+      if (live && live !== body && live.textEl) linkifyAnswer(live.textEl, turn.dataset.answer);
+    };
+    return body;
+  }
+
+  var ASSISTANT_SETTINGS_KEY = "flowAssistantSettings";
+
+  function assistantSettings() {
+    var out = { edit: false, style: "guide" };
+    try {
+      var saved = JSON.parse(window.localStorage.getItem(ASSISTANT_SETTINGS_KEY) || "{}");
+      if (saved && typeof saved === "object") {
+        out.edit = saved.edit === true;
+        out.style = saved.style === "fast" ? "fast" : "guide";
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  function saveAssistantSettings(patch) {
+    var next = Object.assign(assistantSettings(), patch || {});
+    try { window.localStorage.setItem(ASSISTANT_SETTINGS_KEY, JSON.stringify(next)); } catch (e) {}
+    updateAssistantSettingsUi();
+  }
+
+  /** 改图只在「设置里打开」且「当前身份能改这个项目的流程图」时才发给服务器；服务器还会再核一次。 */
+  function assistantEditOn() {
+    return assistantSettings().edit && canEditProject("edit_flow");
+  }
+
+  function updateAssistantSettingsUi() {
+    var settings = assistantSettings();
+    var allowed = canEditProject("edit_flow");
+    var row = $("#assistant-edit-row");
+    var toggle = $("#assistant-edit-toggle");
+    var hint = $("#assistant-edit-hint");
+    var style = $("#assistant-style");
+    var input = $("#assistant-input");
+    var badge = $("#assistant-mode-badge");
+    if (toggle) {
+      toggle.checked = settings.edit && allowed;
+      toggle.disabled = !allowed;
+    }
+    if (row) row.title = allowed ? "" : permDeniedReason("edit_flow", "改流程图");
+    if (hint) {
+      hint.textContent = allowed
+        ? "打开后，助手可以对当前流程提出修改提案，并在需要时向你出选择题。助手不保存、不激活、不改配置；提案由你逐条接受，再自己点保存。"
+        : permDeniedReason("edit_flow", "改流程图") + "，所以不能使用改图。";
+    }
+    if (style) style.value = settings.style;
+    var on = settings.edit && allowed;
+    if (badge) badge.hidden = !on;
+    if (input) {
+      input.placeholder = on
+        ? "说明要改什么，例如：把等开门的超时改成 90 秒"
+        : "问这张图、某个功能块，或一次失败";
+    }
+  }
+
+  function initAssistantSettings() {
+    var toggle = $("#assistant-edit-toggle");
+    var style = $("#assistant-style");
+    var api = $("#btn-assistant-api");
+    if (toggle) toggle.addEventListener("change", function () { saveAssistantSettings({ edit: toggle.checked }); });
+    if (style) style.addEventListener("change", function () { saveAssistantSettings({ style: style.value }); });
+    if (api) api.addEventListener("click", openAssistantApiConfig);
+    updateAssistantSettingsUi();
+  }
+
+  function assistantApiRow(label, control) {
+    var wrap = document.createElement("label");
+    wrap.className = "assistant-api-row";
+    var title = document.createElement("span");
+    title.textContent = label;
+    wrap.appendChild(title);
+    wrap.appendChild(control);
+    return wrap;
+  }
+
+  function assistantApiInput(value, kind) {
+    var input = document.createElement("input");
+    input.type = kind || "text";
+    input.value = value == null ? "" : String(value);
+    return input;
+  }
+
+  function assistantApiSelect(value, options) {
+    var select = document.createElement("select");
+    options.forEach(function (item) {
+      var opt = document.createElement("option");
+      opt.value = item[0];
+      opt.textContent = item[1];
+      select.appendChild(opt);
+    });
+    select.value = value || options[0][0];
+    return select;
+  }
+
+  /** 维护者在这里改接口、模型和密钥。密钥提交后不再显示，环境变量优先于文件里的密钥。 */
+  function openAssistantApiConfig() {
+    api("/api/assistant/settings").then(function (res) {
+      var form = document.createElement("div");
+      form.className = "assistant-api-form";
+      if (!res.can_edit) {
+        var denied = document.createElement("p");
+        denied.textContent = res.message || "只有维护者能查看和修改助手的接口配置。";
+        form.appendChild(denied);
+        showModal({ title: "助手接口配置", content: form, buttons: [{ text: "关闭" }] });
+        return;
+      }
+      var enabled = document.createElement("input");
+      enabled.type = "checkbox";
+      enabled.checked = !!res.enabled;
+      var provider = assistantApiSelect(res.provider, [
+        ["ark", "火山方舟（豆包、Kimi）"],
+        ["openai", "OpenAI 兼容接口"],
+        ["anthropic", "Claude"],
+      ]);
+      var baseUrl = assistantApiInput(res.base_url);
+      baseUrl.placeholder = "https://ark.cn-beijing.volces.com/api/v3";
+      var model = assistantApiInput(res.model);
+      model.placeholder = "接入点编号，例如 ep-……";
+      var keyEnv = assistantApiInput(res.api_key_env || "ARK_API_KEY");
+      var key = assistantApiInput("", "password");
+      key.autocomplete = "new-password";
+      key.placeholder = res.api_key_saved ? "已保存在本机，留空表示不修改" : "留空则只用环境变量";
+      var clearKey = document.createElement("input");
+      clearKey.type = "checkbox";
+      var runtime = assistantApiSelect(res.runtime, [
+        ["minimal", "自写循环（日常用这个）"],
+        ["agents_sdk", "OpenAI Agents SDK（只用于对比）"],
+        ["pydantic_ai", "PydanticAI（只用于对比）"],
+      ]);
+      var routing = document.createElement("input");
+      routing.type = "checkbox";
+      routing.checked = !!res.routing_enabled;
+      var slots = res.routing_models || {};
+      var slotInputs = {};
+      ["router", "simple", "normal", "hard"].forEach(function (name) {
+        slotInputs[name] = assistantApiInput(slots[name] || "");
+        slotInputs[name].placeholder = "不填就用上面的模型";
+      });
+      var timeout = assistantApiInput(res.request_timeout_seconds, "number");
+      var editTier = assistantApiSelect(res.edit_tier || "normal", [
+        ["simple", "simple（简单档）"],
+        ["normal", "normal（常规档）"],
+        ["hard", "hard（难档）"],
+      ]);
+      var editTimeout = assistantApiInput(res.edit_turn_timeout_seconds, "number");
+      var askTimeout = assistantApiInput(res.ask_timeout_seconds, "number");
+
+      var source = document.createElement("p");
+      source.className = "assistant-api-note";
+      if (res.key_source === "file") {
+        source.textContent = "本机配置文件里保存了密钥，不在仓库中，这里不回显。启动助手的终端里如果 export 了上面那个环境变量，以环境变量为准。";
+      } else {
+        source.textContent = "配置文件里没有密钥。可以填在下面，或在启动助手的终端里 export 上面那个环境变量。密钥不会回显。";
+      }
+      form.appendChild(source);
+      form.appendChild(assistantApiRow("启用助手", enabled));
+      form.appendChild(assistantApiRow("提供方", provider));
+      form.appendChild(assistantApiRow("接口地址", baseUrl));
+      form.appendChild(assistantApiRow("模型 / 接入点", model));
+      form.appendChild(assistantApiRow("密钥环境变量名", keyEnv));
+      form.appendChild(assistantApiRow("密钥", key));
+      if (res.api_key_saved) form.appendChild(assistantApiRow("清除文件里的密钥", clearKey));
+      form.appendChild(assistantApiRow("运行时", runtime));
+      form.appendChild(assistantApiRow("按难度换模型", routing));
+      form.appendChild(assistantApiRow("判断难度用", slotInputs.router));
+      form.appendChild(assistantApiRow("简单题", slotInputs.simple));
+      form.appendChild(assistantApiRow("常规题", slotInputs.normal));
+      form.appendChild(assistantApiRow("难题", slotInputs.hard));
+      form.appendChild(assistantApiRow("单次请求超时（秒）", timeout));
+      form.appendChild(assistantApiRow("改图使用的档", editTier));
+      form.appendChild(assistantApiRow("改图整轮超时（秒）", editTimeout));
+      form.appendChild(assistantApiRow("选择题等待（秒）", askTimeout));
+      var error = document.createElement("p");
+      error.className = "assistant-api-error";
+      form.appendChild(error);
+
+      showModal({
+        title: "助手接口配置",
+        className: "assistant-api-modal",
+        wide: true,
+        content: form,
+        buttons: [
+          {
+            text: "保存", primary: true, keepOpen: true,
+            action: function (close) {
+              error.textContent = "正在保存……";
+              api("/api/assistant/settings", "POST", {
+                enabled: enabled.checked,
+                provider: provider.value,
+                base_url: baseUrl.value.trim(),
+                model: model.value.trim(),
+                api_key_env: keyEnv.value.trim(),
+                api_key: key.value,
+                clear_api_key: clearKey.checked,
+                runtime: runtime.value,
+                routing_enabled: routing.checked,
+                routing_models: {
+                  router: slotInputs.router.value.trim(),
+                  simple: slotInputs.simple.value.trim(),
+                  normal: slotInputs.normal.value.trim(),
+                  hard: slotInputs.hard.value.trim(),
+                },
+                request_timeout_seconds: Number(timeout.value),
+                edit_tier: editTier.value,
+                edit_turn_timeout_seconds: Number(editTimeout.value),
+                ask_timeout_seconds: Number(askTimeout.value),
+              }).then(function (saved) {
+                if (!saved || saved.success === false) {
+                  error.textContent = (saved && saved.message) || "没有保存";
+                  return;
+                }
+                log("助手接口配置已保存。下一条提问就会用新的接口和模型。写在文件里的密钥也马上生效；写在环境变量里的要重启助手进程。", "success");
+                refreshAssistantStatus();
+                close();
+              }).catch(function (e) {
+                error.textContent = e.message || "没有保存";
+              });
+            },
+          },
+          { text: "取消" },
+        ],
+      });
+    }).catch(function (e) {
+      log("读取接口配置失败: " + (e.message || ""), "failure");
+    });
+  }
+
+  /** 最近 6 轮问答，给改图回合接上上下文。每条在服务器端再截短。 */
+  function assistantHistoryForServer() {
+    var out = [];
+    assistantTurns(state.project, state.flowId).slice(-6).forEach(function (turn) {
+      if (turn.question) out.push({ role: "user", content: turn.question });
+      if (turn.answer) out.push({ role: "assistant", content: turn.answer });
+    });
+    return out;
+  }
+
+  function closeOpenCards(body, note) {
+    (body.openCards || []).forEach(function (entry) { entry.close(note); });
+    body.openCards = [];
+  }
+
+  /** 助手的选择题。回答发回助手，助手才继续往下做（阻塞式）。 */
+  function renderQuestionCard(body, ev) {
+    var card = document.createElement("div");
+    card.className = "assistant-card assistant-question-card";
+    var title = document.createElement("div");
+    title.className = "card-title";
+    title.textContent = ev.question || "";
+    card.appendChild(title);
+    if (ev.why) {
+      var why = document.createElement("div");
+      why.className = "card-why";
+      why.textContent = ev.why;
+      card.appendChild(why);
+    }
+    var list = document.createElement("div");
+    list.className = "card-options";
+    var status = document.createElement("div");
+    status.className = "card-status";
+    var controls = [];
+    var finished = false;
+
+    function lock(disabled) { controls.forEach(function (el) { el.disabled = disabled; }); }
+    function settle(text) {
+      finished = true;
+      list.remove();
+      if (other) other.remove();
+      status.textContent = text;
+    }
+    function submit(value, text, label) {
+      if (finished) return;
+      lock(true);
+      status.textContent = "已发送，助手继续处理……";
+      api("/api/assistant/answer", "POST", {
+        session_id: ev.session_id || state.assistantSession,
+        question_id: ev.id,
+        value: value,
+        text: text || "",
+      }).then(function (res) {
+        if (res && res.success) {
+          settle("你的回答：" + (label || text || value));
+          body.openCards = body.openCards.filter(function (entry) { return entry.card !== card; });
+        } else {
+          status.textContent = (res && res.message) || "回答没有送到助手";
+          lock(false);
+        }
+      }).catch(function (e) {
+        status.textContent = e.message || "回答没有送到助手";
+        lock(false);
+      });
+    }
+
+    (ev.options || []).forEach(function (option) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "card-option" + (option.recommended ? " recommended" : "");
+      var label = document.createElement("span");
+      label.className = "option-label";
+      label.textContent = option.label + (option.recommended ? "（推荐）" : "");
+      btn.appendChild(label);
+      if (option.detail) {
+        var detail = document.createElement("span");
+        detail.className = "option-detail";
+        detail.textContent = option.detail;
+        btn.appendChild(detail);
+      }
+      btn.addEventListener("click", function () { submit(option.value, "", option.label); });
+      controls.push(btn);
+      list.appendChild(btn);
+    });
+    card.appendChild(list);
+
+    var other = null;
+    if (ev.allow_other !== false) {
+      other = document.createElement("div");
+      other.className = "card-other";
+      var input = document.createElement("input");
+      input.type = "text";
+      input.placeholder = "都不合适，自己写";
+      var send = document.createElement("button");
+      send.type = "button";
+      send.textContent = "提交";
+      send.addEventListener("click", function () {
+        var text = input.value.trim();
+        if (text) submit(text, text, text);
+      });
+      other.appendChild(input);
+      other.appendChild(send);
+      controls.push(input, send);
+      card.appendChild(other);
+    }
+    card.appendChild(status);
+    body.extrasEl.appendChild(card);
+    body.openCards.push({
+      card: card,
+      close: function (note) { if (!finished) settle(note || "这道题已经结束。"); },
+    });
+    var logEl = $("#assistant-log");
+    if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  /** 助手交来的提案：在聊天里放一张摘要卡，同时装到画布上方的提案栏，由用户逐条接受。 */
+  function receiveProposal(body, data) {
+    if (!data || !Array.isArray(data.ops)) return;
+    var card = document.createElement("div");
+    card.className = "assistant-card assistant-proposal-card";
+    var title = document.createElement("div");
+    title.className = "card-title";
+    title.textContent = "修改提案：" + (data.summary || "");
+    var meta = document.createElement("div");
+    meta.className = "card-why";
+    var pending = (data.review_items || []).length;
+    meta.textContent = data.ops.length + " 条改动"
+      + (pending ? "，其中 " + pending + " 个值没有出处，接受后会记入「待核对」" : "，每个现场数值都有出处")
+      + "。接受后还要自己点保存。";
+    var show = document.createElement("button");
+    show.type = "button";
+    show.textContent = "在画布上查看";
+    function load() {
+      if (data.flow_id && data.flow_id !== state.flowId) {
+        log("这份提案是给流程「" + data.flow_id + "」的，先切换过去。", "failure");
+        return;
+      }
+      state.proposal = {
+        base_hash: data.base_hash || "",
+        summary: data.summary || "",
+        ops: JSON.parse(JSON.stringify(data.ops)),
+        review_items: JSON.parse(JSON.stringify(data.review_items || [])),
+        session_id: data.session_id || "",
+        checkHash: true,
+        previewGraph: null,
+        marks: {},
+      };
+      refreshProposalPreview();
+    }
+    show.addEventListener("click", load);
+    card.appendChild(title);
+    card.appendChild(meta);
+    card.appendChild(show);
+    body.extrasEl.appendChild(card);
+    load();
+  }
+
+  function cancelAssistant() {
+    if (state.assistantAbort) {
+      try { state.assistantAbort.abort(); } catch (e) {}
+    }
+    if (!state.assistantSession) return;
+    fetch("/api/assistant/cancel", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ session_id: state.assistantSession }),
+    }).catch(function () {});
+  }
+
+  function showAssistantThinking(el, text) {
+    var mark = el.querySelector(".assistant-thinking");
+    if (!text) {
+      if (mark) mark.remove();
+      return;
+    }
+    if (!mark) {
+      mark = document.createElement("div");
+      mark.className = "assistant-thinking";
+      el.appendChild(mark);
+    }
+    mark.textContent = text;
+  }
+
+  function sendAssistant(message, opts) {
+    setSideTab("assistant");
+    var settings = assistantSettings();
+    var editTurn = !(opts && opts.intent === "explain") && assistantEditOn();
+    var history = editTurn ? assistantHistoryForServer() : [];   // 要在记入这一轮之前取
+    var answerEl = appendAssistantTurn(message);
+    var collected = "";
+    var abortCtl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    state.assistantAbort = abortCtl;
+    $("#btn-assistant-cancel").hidden = false;
+    var opts = {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        project: state.project,
+        flow_id: state.flowId,
+        graph: currentGraphPayload(),
+        message: message,
+        mode: settings.style,
+        intent: editTurn ? "edit" : "explain",
+        history: history,
+        recent_error: state.lastCheckError || "",
+        selected_node_id: state.selectedNodeId || "",
+      }),
+    };
+    if (abortCtl) opts.signal = abortCtl.signal;
+    fetch("/api/assistant/chat", opts).then(function (resp) {
+      var ctype = resp.headers.get("Content-Type") || "";
+      if (ctype.indexOf("ndjson") === -1) {
+        return resp.json().then(function (res) {
+          throw new Error(res.message || "助手没有返回");
+        });
+      }
+      var reader = resp.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = "";
+      function pump() {
+        return reader.read().then(function (chunk) {
+          if (chunk.done) return;
+          buf += decoder.decode(chunk.value, { stream: true });
+          var lines = buf.split("\n");
+          buf = lines.pop();
+          lines.forEach(function (line) {
+            line = line.trim();
+            if (!line) return;
+            var ev;
+            try { ev = JSON.parse(line); } catch (e) { return; }
+            if (ev.type === "session") state.assistantSession = ev.session_id || "";
+            if (ev.type === "status") {
+              showAssistantThinking(answerEl, ev.text || "");
+            }
+            if (ev.type === "delta") {
+              showAssistantThinking(answerEl, "");
+              collected += ev.text || "";
+              linkifyAnswer(answerEl.textEl, collected);
+              answerEl.persistAnswer(collected);
+            }
+            if (ev.type === "done" && ev.text && !collected) {
+              collected = ev.text;
+              linkifyAnswer(answerEl.textEl, collected);
+              answerEl.persistAnswer(collected);
+            }
+            if (ev.type === "question") {
+              showAssistantThinking(answerEl, "");
+              renderQuestionCard(answerEl, ev);
+            }
+            if (ev.type === "question_closed") closeOpenCards(answerEl, "助手没有等到你的回答，已经继续。");
+            if (ev.type === "proposal") receiveProposal(answerEl, ev.proposal);
+            if (ev.type === "error") throw new Error(ev.message || "助手出错");
+          });
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function (e) {
+      var aborted = e && (e.name === "AbortError");
+      if (!aborted) {
+        answerEl.textEl.textContent = e.message || "助手请求失败";
+        answerEl.persistAnswer(answerEl.textEl.textContent);
+      } else if (collected) {
+        answerEl.persistAnswer(collected);
+      }
+    }).then(function () {
+      closeOpenCards(answerEl, "这一轮已经结束。");
+      showAssistantThinking(answerEl, "");
+      $("#btn-assistant-cancel").hidden = true;
+      state.assistantAbort = null;
+    });
+  }
+
   function validateFlow() {
     api(projectBase() + "/flows/" + encodeURIComponent(state.flowId || "tmp") + "/validate", "POST", {
       graph: currentGraphPayload(),
@@ -3862,6 +4816,7 @@
         setStatus("校验通过", "ok");
       } else {
         (res.errors || []).forEach(function (e) { log("校验错误: " + e, "failure"); });
+        state.lastCheckError = (res.errors || []).join("\n");
         setStatus("校验未通过（" + (res.errors || []).length + " 个问题）", "error");
       }
     });
@@ -3914,6 +4869,7 @@
       renderCanvas();
     }
     var stopped = dryrun.status === "stopped" || dryrun.status === "cancelled";
+    if (!dryrun.success) state.lastCheckError = dryrun.message || "";
     setStatus("演练结束: " + (dryrun.status || "unknown"), dryrun.success ? "ok" : "error");
     log(
       "演练结束: status=" + dryrun.status + " message=" + dryrun.message,
@@ -4183,6 +5139,21 @@
     live.appendChild(liveHint);
     var liveRow = document.createElement("div");
     liveRow.className = "live-pose-toolbar";
+    var liveRobotLabel = document.createElement("label");
+    liveRobotLabel.className = "live-pose-robot";
+    liveRobotLabel.textContent = "机器人：";
+    var liveRobotSel = document.createElement("select");
+    var robotIds = robotChoices();
+    if (!robotIds.length) robotIds = ["robot_a"];
+    robotIds.forEach(function (rid) {
+      var o = document.createElement("option");
+      o.value = rid; o.textContent = rid;
+      liveRobotSel.appendChild(o);
+    });
+    if (state.poseRobot && robotIds.indexOf(state.poseRobot) >= 0) liveRobotSel.value = state.poseRobot;
+    liveRobotSel.addEventListener("change", function () { state.poseRobot = liveRobotSel.value; });
+    liveRobotLabel.appendChild(liveRobotSel);
+    liveRow.appendChild(liveRobotLabel);
     var liveBtn = document.createElement("button");
     liveBtn.className = "primary";
     liveBtn.textContent = "读取当前位置";
@@ -4199,8 +5170,8 @@
     live.appendChild(liveDisplay);
     liveBtn.addEventListener("click", function () {
       liveBtn.disabled = true;
-      liveStatus.textContent = "读取中…";
-      api(projectBase() + "/current-pose").then(function (res) {
+      liveStatus.textContent = "读取 " + liveRobotSel.value + " 中…";
+      api(projectBase() + "/current-pose?robot_id=" + encodeURIComponent(liveRobotSel.value)).then(function (res) {
         liveBtn.disabled = false;
         if (!res.success) {
           liveStatus.textContent = res.message || "读取失败";
@@ -4697,6 +5668,213 @@
     return wrap;
   }
 
+  /** 工具栏「机器人」：增删改本项目的机器人，只写 robot_config.json 的 robots 段。 */
+  function openRobotsDialog() {
+    var content = document.createElement("div");
+    var pathLine = document.createElement("p");
+    pathLine.className = "run-config-path";
+    pathLine.textContent = "正在读取机器人配置…";
+    content.appendChild(pathLine);
+    var editor = buildRobotsEditor();
+    content.appendChild(editor.el);
+    var errBox = document.createElement("p");
+    errBox.className = "pose-errors";
+    content.appendChild(errBox);
+    var allowed = canEditProject("edit_robot_config");
+    var loaded = false;
+
+    showModal({
+      title: "机器人",
+      wide: true,
+      className: "config-modal",
+      content: content,
+      buttons: [
+        {
+          text: "保存", primary: true, keepOpen: true,
+          title: allowed ? "只写 robot_config.json 的 robots 段，其余配置不动" : "当前身份没有「改机器人配置」权限",
+          action: function (close) {
+            if (!loaded) { errBox.textContent = "配置还没读取成功，不能保存"; return; }
+            var got = editor.collect();
+            if (got.errors.length) { errBox.textContent = got.errors.join("；"); return; }
+            if (got.robots === null) got.robots = {};
+            errBox.textContent = "";
+            api(projectBase() + "/robots", "POST", { robots: got.robots }).then(function (res) {
+              if (!res.success) {
+                errBox.textContent = (res.message || "保存失败") +
+                  (res.errors && res.errors.length ? " " + res.errors.join("；") : "");
+                return;
+              }
+              close();
+              log("机器人已保存 -> " + res.path, "success");
+              log(res.message, "info");
+              setStatus("机器人已保存", "ok");
+              refreshNodeTypes();   // 节点里 robot_id 下拉框立刻用新列表
+            }).catch(function (e) {
+              errBox.textContent = "保存请求异常: " + e.message;
+            });
+          },
+        },
+        { text: "取消", action: null },
+      ],
+    });
+
+    api(projectBase() + "/robot-config").then(function (res) {
+      if (!res.success) {
+        pathLine.textContent = "✗ " + (res.message || "读取失败");
+        return;
+      }
+      pathLine.textContent = (res.exists === false ? "文件尚不存在：" : "当前文件：") + res.path;
+      editor.load((res.config || {}).robots || null);
+      loaded = true;
+    }).catch(function (e) {
+      pathLine.textContent = "✗ 读取异常: " + e.message;
+    });
+  }
+
+  /**
+   * 机器人表格：增、删、改 host / port / robot_type / 地图 / 启用。
+   * 对应 robot_config.json 的 robots 段；表格里没有的字段（比如以后加的）原样保留。
+   */
+  function buildRobotsEditor() {
+    var el = document.createElement("div");
+    el.className = "robots-editor";
+    var title = document.createElement("div");
+    title.className = "palette-category";
+    title.textContent = "机器人（增加 / 删除 / 修改）";
+    el.appendChild(title);
+    var tip = document.createElement("p");
+    tip.className = "hint";
+    tip.textContent = "编号（robot_a 之类）就是流程图节点里 robot_id 下拉框的选项。取消「启用」= 不连这台；"
+      + "删除 = 从配置里去掉。保存后需「重置系统」或重启主程序才对运行中的调度生效。";
+    el.appendChild(tip);
+
+    var head = document.createElement("div");
+    head.className = "robot-row robot-head";
+    ["编号", "host", "port", "robot_type", "导航地图", "启用", ""].forEach(function (t) {
+      var c = document.createElement("span");
+      c.textContent = t;
+      head.appendChild(c);
+    });
+    el.appendChild(head);
+
+    var list = document.createElement("div");
+    list.className = "robot-list";
+    el.appendChild(list);
+
+    var comments = {};
+    var hadRobots = false;
+    var KNOWN = ["host", "port", "robot_type", "navigation_map", "enabled"];
+
+    function cell(cls, value, placeholder) {
+      var input = document.createElement("input");
+      input.type = "text";
+      input.className = cls;
+      input.value = value === undefined || value === null ? "" : value;
+      if (placeholder) input.placeholder = placeholder;
+      return input;
+    }
+
+    function addRow(id, cfg, isNew) {
+      cfg = cfg || {};
+      var row = document.createElement("div");
+      row.className = "robot-row";
+      row._extra = {};
+      Object.keys(cfg).forEach(function (k) { if (KNOWN.indexOf(k) < 0) row._extra[k] = cfg[k]; });
+      row._portIsNumber = typeof cfg.port === "number";
+
+      var idIn = cell("robot-id", id, "robot_a");
+      var hostIn = cell("robot-host", cfg.host, "127.0.0.1");
+      var portIn = cell("robot-port", cfg.port, "9090");
+      var typeIn = cell("robot-type", cfg.robot_type, "同编号");
+      var mapIn = cell("robot-map", cfg.navigation_map, "可空");
+      // 新增行：robot_type 跟着编号走，直到手动改过它
+      var typeFollows = !!isNew;
+      typeIn.addEventListener("input", function () { typeFollows = false; });
+      idIn.addEventListener("input", function () { if (typeFollows) typeIn.value = idIn.value; });
+
+      var enWrap = document.createElement("label");
+      enWrap.className = "robot-enabled";
+      var enIn = document.createElement("input");
+      enIn.type = "checkbox";
+      enIn.checked = cfg.enabled === undefined ? true : !!cfg.enabled;
+      enWrap.appendChild(enIn);
+
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "danger";
+      del.textContent = "删除";
+      del.title = "从配置里去掉这台机器人";
+      del.addEventListener("click", function () { list.removeChild(row); });
+
+      [idIn, hostIn, portIn, typeIn, mapIn, enWrap, del].forEach(function (c) { row.appendChild(c); });
+      row._f = { id: idIn, host: hostIn, port: portIn, type: typeIn, map: mapIn, enabled: enIn };
+      list.appendChild(row);
+      return row;
+    }
+
+    var addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.textContent = "＋ 添加机器人";
+    addBtn.addEventListener("click", function () {
+      var used = {};
+      Array.prototype.forEach.call(list.children, function (r) { used[r._f.id.value.trim()] = true; });
+      var n = 1, rid;
+      do { rid = "robot_" + String.fromCharCode(96 + n); n++; } while (used[rid] && n < 27);
+      var row = addRow(rid, { host: "127.0.0.1", port: "9090", robot_type: rid, navigation_map: "", enabled: true }, true);
+      row._f.id.focus();
+      row._f.id.select();
+    });
+    el.appendChild(addBtn);
+
+    return {
+      el: el,
+      load: function (robots) {
+        list.innerHTML = "";
+        comments = {};
+        hadRobots = !!robots;
+        Object.keys(robots || {}).forEach(function (id) {
+          if (id.charAt(0) === "_") { comments[id] = robots[id]; return; }
+          addRow(id, robots[id] || {}, false);
+        });
+      },
+      /** 返回 {robots: 对象|null, errors: []}。null 表示原来没有 robots 且表格也是空，不写这一段。 */
+      collect: function () {
+        var errors = [], out = {}, seen = {};
+        Object.keys(comments).forEach(function (k) { out[k] = comments[k]; });
+        var rows = Array.prototype.slice.call(list.children);
+        rows.forEach(function (row, i) {
+          var f = row._f;
+          var id = f.id.value.trim();
+          var tag = id || ("第 " + (i + 1) + " 行");
+          if (!id) { errors.push(tag + ": 编号不能为空"); return; }
+          if (!/^[A-Za-z][A-Za-z0-9_\-]{0,31}$/.test(id)) {
+            errors.push(id + ": 编号以字母开头，只能含字母/数字/下划线/连字符"); return;
+          }
+          if (seen[id]) { errors.push(id + ": 编号重复"); return; }
+          seen[id] = true;
+          var host = f.host.value.trim();
+          if (!host) errors.push(id + ": host 不能为空");
+          var portText = f.port.value.trim();
+          var portNum = Number(portText);
+          if (!/^\d+$/.test(portText) || portNum < 1 || portNum > 65535) {
+            errors.push(id + ": port 必须是 1-65535 的整数");
+          }
+          var item = {
+            host: host,
+            port: row._portIsNumber ? portNum : portText,
+            robot_type: f.type.value.trim() || id,
+            enabled: f.enabled.checked,
+            navigation_map: f.map.value.trim(),
+          };
+          Object.keys(row._extra).forEach(function (k) { item[k] = row._extra[k]; });
+          out[id] = item;
+        });
+        if (!rows.length && !hadRobots) return { robots: null, errors: errors };
+        return { robots: out, errors: errors };
+      },
+    };
+  }
+
   function openRobotConfigEditor() {
     var content = document.createElement("div");
     var pathLine = document.createElement("p");
@@ -4773,6 +5951,9 @@
               }
               log(res.message, "info");
               setStatus("配置已保存", "ok");
+              // flow_services / flow_signals / robots 都是下拉框的来源，保存后立刻重新拉取，
+              // 不用刷新页面
+              refreshNodeTypes();
             }).catch(function (e) {
               errBox.textContent = "保存请求异常: " + e.message;
             });

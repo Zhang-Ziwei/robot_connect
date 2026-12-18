@@ -242,10 +242,12 @@ class TestZhongliangFlow(unittest.TestCase):
 
     def test_process_begins_needs_a_connected_robot(self):
         from programs.ZHONGLIANG.ZHONGLIANG import ZhongliangHandler
+        from core.flow_options import make_launch_guard
         handler = ZhongliangHandler({})
-        response = handler.handle_process_begins({"cmd_id": "begin-1"})
-        self.assertFalse(response["success"])
-        self.assertIn("START_WORKING", response["message"])
+        # 机器人是否在线由命令分发层统一检查（BaseCmdDispatcher 的 PROCESS_BEGINS 前置检查），
+        # 项目处理器里不再重复。
+        error = make_launch_guard(handler, lambda: handler.robots)({"cmd_id": "begin-1"})
+        self.assertIn("START_WORKING", error or "")
         self.assertIn("ZL_MATERIAL", handler.build_command_map())
         self.assertIn("ZL_SCAN_RESULT", handler.build_command_map())
         self.assertIn("ZL_CAN_PLACE", handler.build_command_map())

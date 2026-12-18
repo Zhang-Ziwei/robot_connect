@@ -409,7 +409,18 @@ class ModbusServerPlcClient(PlcClient):
     def _connect(self):
         if self._server is None:
             from programs.XINXIANG.plc_client import XinxiangPlcServer
-            self._server = XinxiangPlcServer(self.config["host"], self.config["port"], self.config["unit_id"])
+            holding = 1
+            coils = 1
+            for spec in self.points.values():
+                addr = int(spec.get("address") or 0)
+                if spec["type"] == "BOOL":
+                    coils = max(coils, addr + 1)
+                else:
+                    holding = max(holding, addr + 1)
+            self._server = XinxiangPlcServer(
+                self.config["host"], self.config["port"], self.config["unit_id"],
+                holding_count=holding, coil_count=coils,
+            )
         if not self._server.start():
             raise PlcError("Modbus 本地服务器启动失败")
         return self._server

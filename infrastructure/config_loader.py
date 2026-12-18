@@ -36,6 +36,7 @@ _PROJECT_CONFIG_DIRS: Dict[str, str] = {
     "XINXIANG": os.path.normpath(os.path.join(_INFRA_DIR, "..", "programs", "XINXIANG")),
     "ZHANTING": os.path.normpath(os.path.join(_INFRA_DIR, "..", "programs", "ZHANTING")),
     "ZHONGLIANG": os.path.normpath(os.path.join(_INFRA_DIR, "..", "programs", "ZHONGLIANG")),
+    "BLOCK_TEST": os.path.normpath(os.path.join(_INFRA_DIR, "..", "programs", "BLOCK_TEST")),
 }
 
 # 图形化试点项目的配置很薄（只写 robots / 端口），共用段（自动充电、导航地图运行时

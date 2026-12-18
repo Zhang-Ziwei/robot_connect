@@ -56,7 +56,7 @@ class XinxiangHandler:
             plc_client=self._plc,
         )
         # 默认等 PROCESS_BEGINS。仅当配置 require_process_begins=false 时连上就开跑一次。
-        if self._get_robot(_FLOW_ROBOT_ID) is not None and not get_require_process_begins():
+        if self.robots and not get_require_process_begins():
             self._launch({})
 
     def _get_robot(self, robot_id: str):
@@ -143,12 +143,6 @@ class XinxiangHandler:
             return make_error_response(
                 ErrorCode.ROBOT_BUSY,
                 "XINXIANG 流程已在运行。请先发送 PROCESS_ENDED，再发 PROCESS_BEGINS。",
-                cmd_id=cmd_id,
-            )
-        if self._get_robot(_FLOW_ROBOT_ID) is None:
-            return make_error_response(
-                ErrorCode.ROBOT_NOT_FOUND,
-                f"机器人 {_FLOW_ROBOT_ID} 不存在。请先发送 START_WORKING 连接机器人。",
                 cmd_id=cmd_id,
             )
         err = self._launch(dict(params, cmd_id=cmd_id))

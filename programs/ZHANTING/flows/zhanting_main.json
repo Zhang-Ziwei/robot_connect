@@ -2,8 +2,8 @@
   "id": "zhanting_main",
   "name": "展厅：开盖、双杯分液检测、关盖归位",
   "version": 1,
-  "enabled": false,
-  "start": "wait_for_command_5",
+  "enabled": true,
+  "start": "wait_for_command_4",
   "context_vars": {
     "robot_id": "robot_a"
   },
@@ -368,7 +368,8 @@
         "ready_value": 1,
         "timeout": 120,
         "reset_after": true,
-        "done_value": 2
+        "done_value": 2,
+        "device": "shiyanshi_modbus"
       },
       "x": 681,
       "y": 337
@@ -381,8 +382,8 @@
         "event_name": "PROCESS_BEGINS",
         "dryrun_params": {}
       },
-      "x": 682,
-      "y": 219
+      "x": 660,
+      "y": 220
     },
     {
       "id": "plc_handshake_6",
@@ -394,7 +395,8 @@
         "ready_value": 2,
         "timeout": 120,
         "reset_after": true,
-        "done_value": 4
+        "done_value": 4,
+        "device": "shiyanshi_modbus"
       },
       "x": 700,
       "y": 480
@@ -409,7 +411,8 @@
         "ready_value": 4,
         "timeout": 120,
         "reset_after": true,
-        "done_value": 5
+        "done_value": 5,
+        "device": "shiyanshi_modbus"
       },
       "x": 717,
       "y": 632
@@ -424,7 +427,8 @@
         "ready_value": 5,
         "timeout": 120,
         "reset_after": true,
-        "done_value": 1
+        "done_value": 1,
+        "device": "shiyanshi_modbus"
       },
       "x": 731,
       "y": 762

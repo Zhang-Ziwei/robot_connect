@@ -99,7 +99,7 @@ class ZhantingHandler:
         self._quiet_label = ""
         self._wait_line_open = False
         self._wait_line_width = 0
-        if self._get_robot(_FLOW_ROBOT_ID) is not None and not get_require_process_begins():
+        if self.robots and not get_require_process_begins():
             error = self._launch({})
             if error:
                 logger.error(_LOG, error)
@@ -327,8 +327,6 @@ class ZhantingHandler:
                     self._signal_bus.fire("PROCESS_BEGINS", data=params)
                     return make_success_response("已唤醒等待 PROCESS_BEGINS 的流程节点", cmd_id=cmd_id)
                 return make_error_response(ErrorCode.ROBOT_BUSY, "展厅流程仍在运行或停止中，请等待上一轮退出", cmd_id=cmd_id)
-            if self._get_robot(_FLOW_ROBOT_ID) is None:
-                return make_error_response(ErrorCode.ROBOT_NOT_FOUND, "请先发送 START_WORKING 连接 robot_a", cmd_id=cmd_id)
             error = self._launch(dict(params, cmd_id=cmd_id))
             if error:
                 return make_error_response(ErrorCode.CMD_EXECUTION_ERROR, error, cmd_id=cmd_id)

@@ -1,0 +1,163 @@
+{
+  "id": "bt_list_update",
+  "name": "修改列表",
+  "description": "功能块单测，不是项目业务流程。",
+  "version": 1,
+  "enabled": false,
+  "start": "add",
+  "context_vars": {
+    "bag": [
+      {
+        "id": "s1",
+        "n": 1
+      },
+      {
+        "id": "s2",
+        "n": 2
+      }
+    ],
+    "extra": {
+      "id": "s3",
+      "n": 3
+    },
+    "scratch": [
+      "tmp"
+    ]
+  },
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "add",
+      "type": "list_update",
+      "label": "add",
+      "params": {
+        "list": "bag",
+        "action": "append",
+        "value": "{{extra}}"
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "uniq",
+      "type": "list_update",
+      "label": "uniq",
+      "params": {
+        "list": "bag",
+        "action": "append_unique",
+        "value": "{{extra}}"
+      },
+      "x": 40,
+      "y": 170
+    },
+    {
+      "id": "edit",
+      "type": "list_update",
+      "label": "edit",
+      "params": {
+        "list": "bag",
+        "action": "update",
+        "match_field": "id",
+        "match_value": "s1",
+        "set_field": "n",
+        "set_value": "9",
+        "missing": "failure"
+      },
+      "x": 40,
+      "y": 300
+    },
+    {
+      "id": "drop",
+      "type": "list_update",
+      "label": "drop",
+      "params": {
+        "list": "bag",
+        "action": "delete",
+        "match_field": "id",
+        "match_value": "s2",
+        "missing": "failure"
+      },
+      "x": 40,
+      "y": 430
+    },
+    {
+      "id": "keep",
+      "type": "list_update",
+      "label": "keep",
+      "params": {
+        "list": "bag",
+        "action": "delete",
+        "match_field": "id",
+        "match_value": "s9",
+        "missing": "success"
+      },
+      "x": 40,
+      "y": 560
+    },
+    {
+      "id": "wipe",
+      "type": "list_update",
+      "label": "wipe",
+      "params": {
+        "list": "scratch",
+        "action": "clear"
+      },
+      "x": 40,
+      "y": 690
+    },
+    {
+      "id": "show",
+      "type": "send_http",
+      "label": "发送 HTTP 指令",
+      "params": {
+        "method": "POST",
+        "headers": {},
+        "body": {
+          "bag": "{{bag}}",
+          "scratch": "{{scratch}}"
+        },
+        "timeout": 30,
+        "response_mode": "completed",
+        "url": "http://127.0.0.1:18200/hook",
+        "success_field": "ok",
+        "success_value": true
+      },
+      "x": 40,
+      "y": 820
+    }
+  ],
+  "edges": [
+    {
+      "source": "add",
+      "target": "uniq",
+      "when": "default"
+    },
+    {
+      "source": "uniq",
+      "target": "edit",
+      "when": "default"
+    },
+    {
+      "source": "edit",
+      "target": "drop",
+      "when": "default"
+    },
+    {
+      "source": "drop",
+      "target": "keep",
+      "when": "default"
+    },
+    {
+      "source": "keep",
+      "target": "wipe",
+      "when": "default"
+    },
+    {
+      "source": "wipe",
+      "target": "show",
+      "when": "default"
+    }
+  ]
+}

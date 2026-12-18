@@ -1,0 +1,111 @@
+{
+  "id": "bt_set_variable",
+  "name": "设置变量",
+  "description": "功能块单测，不是项目业务流程。",
+  "version": 1,
+  "enabled": false,
+  "start": "a0",
+  "context_vars": {},
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "a0",
+      "type": "set_variable",
+      "label": "a0",
+      "params": {
+        "var": "n",
+        "op": "add",
+        "value": "1",
+        "min": 0,
+        "max": 3
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "a1",
+      "type": "set_variable",
+      "label": "a1",
+      "params": {
+        "var": "n",
+        "op": "add",
+        "value": "1",
+        "min": 0,
+        "max": 3
+      },
+      "x": 40,
+      "y": 170
+    },
+    {
+      "id": "a2",
+      "type": "set_variable",
+      "label": "a2",
+      "params": {
+        "var": "n",
+        "op": "add",
+        "value": "1",
+        "min": 0,
+        "max": 3
+      },
+      "x": 40,
+      "y": 300
+    },
+    {
+      "id": "a3",
+      "type": "set_variable",
+      "label": "a3",
+      "params": {
+        "var": "n",
+        "op": "add",
+        "value": "1",
+        "min": 0,
+        "max": 3
+      },
+      "x": 40,
+      "y": 430
+    },
+    {
+      "id": "show",
+      "type": "send_http",
+      "label": "发送 HTTP 指令",
+      "params": {
+        "method": "POST",
+        "headers": {},
+        "body": {
+          "n": "{{n}}"
+        },
+        "timeout": 30,
+        "response_mode": "completed",
+        "url": "http://127.0.0.1:18200/hook",
+        "success_field": "ok",
+        "success_value": true
+      },
+      "x": 40,
+      "y": 560
+    }
+  ],
+  "edges": [
+    {
+      "source": "a0",
+      "target": "a1",
+      "when": "default"
+    },
+    {
+      "source": "a1",
+      "target": "a2",
+      "when": "default"
+    },
+    {
+      "source": "a2",
+      "target": "a3",
+      "when": "default"
+    },
+    {
+      "source": "a3",
+      "target": "show",
+      "when": "default"
+    }
+  ]
+}

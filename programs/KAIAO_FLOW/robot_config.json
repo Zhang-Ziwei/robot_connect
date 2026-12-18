@@ -1,6 +1,10 @@
 {
     "_comment": "KAIAO_FLOW 项目配置，已包含原 KAIAO robot_config 的全部参数。图形化「配置文件」「点位」「走廊导航」在没有 /config/robot_config.json 时改的就是本文件。段名 navigation_poses.KAIAO 保持不变。robots.robot_a 仍是本图形化现场的地址和地图名 kion_com_3；有 /config/robot_config.json 时那一份优先级更高。",
     "active_project": "KAIAO_FLOW",
+    "flow_services": {
+        "_comment": "send_operation 节点「Service 通道」下拉框的可选项，格式 别名: ROS service 路径。加一行多一个通道，删一行少一个。robot_task 是默认通道，必须有，漏写会自动补上。",
+        "robot_task": "/robot_task"
+    },
     "robots": {
         "robot_a": {
             "host": "127.0.0.1",

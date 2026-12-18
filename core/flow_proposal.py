@@ -11,6 +11,13 @@ import hashlib
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.site_values import gaps_for_op, merge_review_items
+
+#: 一份提案最多几条操作。再多说明已经不是「小改动」，应当拆开提。
+MAX_OPS = 40
+#: 助手可以使用的操作。extract_subflow、insert_pattern 留到套路库，create_subflow 还没有保存通路。
+ASSISTANT_OPS = ("add_node", "remove_node", "set_params", "set_label", "connect", "disconnect", "set_start")
+
 _NODE_KEYS = ("id", "type", "label", "params", "x", "y")
 _EDGE_KEYS = ("id", "source", "target", "when")
 
@@ -70,6 +77,55 @@ def _find_node(graph: Dict[str, Any], node_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def auto_place(graph: Dict[str, Any], near: Optional[str] = None) -> Tuple[int, int]:
+    """新块没写坐标时的落点：写了 near 就放在那块下方，否则放到现有块的下面。"""
+    anchor = _find_node(graph, str(near or "")) if near else None
+    if anchor is not None and isinstance(anchor.get("x"), (int, float)) and isinstance(anchor.get("y"), (int, float)):
+        return int(anchor["x"]), int(anchor["y"]) + 120
+    xs = [n.get("x") for n in _nodes(graph) if isinstance(n.get("x"), (int, float))]
+    ys = [n.get("y") for n in _nodes(graph) if isinstance(n.get("y"), (int, float))]
+    if not ys:
+        return 80, 80
+    return int(min(xs)) if xs else 80, int(max(ys)) + 120
+
+
+def normalize_proposal(proposal: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """展开出处引用、限制条数，返回规整后的提案和问题。不修改传入的提案。
+
+    出处可以直接写在操作里，也可以先放进 evidence_pool，操作里写 {"use": "e1", "field": "value"}。
+    """
+    data = copy.deepcopy(proposal or {})
+    errors: List[str] = []
+    ops = data.get("ops")
+    if not isinstance(ops, list):
+        return data, ["提案里要有 ops 数组。"]
+    if len(ops) > MAX_OPS:
+        errors.append(f"一份提案最多 {MAX_OPS} 条操作，这份有 {len(ops)} 条。请拆成几份，每份只做一件事。")
+    pool = {
+        str(item.get("id")): item
+        for item in data.get("evidence_pool") or []
+        if isinstance(item, dict) and item.get("id")
+    }
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        expanded = []
+        for item in op.get("evidence") or []:
+            if isinstance(item, dict) and item.get("use") is not None:
+                base = pool.get(str(item.get("use")))
+                if base is None:
+                    errors.append(f"出处引用「{item.get('use')}」不在 evidence_pool 里。")
+                    continue
+                merged = copy.deepcopy(base)
+                merged.update({k: v for k, v in item.items() if k != "use"})
+                expanded.append(merged)
+            elif isinstance(item, dict):
+                expanded.append(item)
+        if "evidence" in op or expanded:
+            op["evidence"] = expanded
+    return data, errors
+
+
 def apply_op(graph: Dict[str, Any], op: Dict[str, Any], subflows: Dict[str, Any]) -> Optional[str]:
     """把一条操作应用到图上。成功返回 None，失败返回给用户看的原因。"""
     kind = str(op.get("op") or "")
@@ -80,13 +136,17 @@ def apply_op(graph: Dict[str, Any], op: Dict[str, Any], subflows: Dict[str, Any]
             return "添加功能块必须写 id 和 type。"
         if _find_node(graph, node_id):
             return f"已经有 id 为「{node_id}」的功能块。换一个 id，或改用 set_params。"
+        if "x" in op and "y" in op:
+            x, y = op.get("x"), op.get("y")
+        else:
+            x, y = auto_place(graph, op.get("near"))
         _nodes(graph).append({
             "id": node_id,
             "type": node_type,
             "label": op.get("label") or node_id,
             "params": copy.deepcopy(op.get("params") or {}),
-            "x": op.get("x", 80),
-            "y": op.get("y", 80),
+            "x": x,
+            "y": y,
         })
         return None
     if kind == "remove_node":
@@ -208,23 +268,28 @@ def preview_proposal(
             "subflows": {},
             "review_items": [],
         }
+    proposal, norm_errors = normalize_proposal(proposal or {})
     preview = copy.deepcopy(graph)
     subflows: Dict[str, Any] = {}
     marks: Dict[str, str] = {}
-    errors: List[str] = []
-    for index, op in enumerate((proposal or {}).get("ops") or []):
+    errors: List[str] = list(norm_errors)
+    gaps: List[Dict[str, Any]] = []
+    for index, op in enumerate(proposal.get("ops") or []):
+        if errors:
+            break
         if not isinstance(op, dict):
             errors.append(f"第 {index + 1} 条操作不是对象。")
             break
+        gaps.extend(gaps_for_op(preview, op))
         err = apply_op(preview, op, subflows)
         if err:
             errors.append(f"第 {index + 1} 条{err}")
             break
         for node_id, mark in _marks_for(op):
             marks.setdefault(node_id, mark)
-    review_items = []
+    review_items: List[Dict[str, Any]] = []
     if not errors:
-        review_items = list((proposal or {}).get("review_items") or [])
+        review_items = merge_review_items(list(proposal.get("review_items") or []), gaps)
     return {
         "ok": not errors,
         "errors": errors,
@@ -233,6 +298,8 @@ def preview_proposal(
         "marks": marks,
         "subflows": subflows,
         "review_items": review_items,
+        "ops": proposal.get("ops") or [],
+        "gaps": gaps if not errors else [],
     }
 
 
@@ -240,11 +307,11 @@ def apply_one(graph: Dict[str, Any], op: Dict[str, Any]) -> Dict[str, Any]:
     """接受一条操作，返回新图。失败时 graph 与传入的相同。"""
     updated = copy.deepcopy(graph)
     subflows: Dict[str, Any] = {}
-    err = apply_op(updated, op or {}, subflows)
+    op = op or {}
+    gaps = gaps_for_op(updated, op) if isinstance(op, dict) else []
+    err = apply_op(updated, op, subflows)
     if err:
         return {"ok": False, "error": err, "graph": graph, "subflows": {}}
-    items = updated.setdefault("review_items", list(graph.get("review_items") or []))
-    for item in op.get("review_items") or []:
-        if item not in items:
-            items.append(item)
-    return {"ok": True, "error": "", "graph": updated, "subflows": subflows}
+    extra = list(op.get("review_items") or []) + gaps
+    updated["review_items"] = merge_review_items(list(graph.get("review_items") or []), extra)
+    return {"ok": True, "error": "", "graph": updated, "subflows": subflows, "gaps": gaps}

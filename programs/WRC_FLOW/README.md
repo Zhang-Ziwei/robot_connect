@@ -42,6 +42,9 @@ programs/WRC_FLOW/
   （`robot_task` / `robot_task_geely`）选择走哪个 ROS service（零件抓放/装配
   走 `robot_task`，搬箱子走 `robot_task_geely`，对照
   `programs/WRC/WRC.py` 的 `_send_component_service` / `_send_box_service`）。
+  可选通道在 `robot_config.json` 的 `flow_services`（`别名: ROS service 路径`）
+  里增减，`robot_task` 是默认通道、必须有（漏写自动补回，排第一位）；
+  保存配置后编辑器下拉框立即刷新。
   `params: {robot_id, call_type, service?, task, area?, extra_params?, timeout?}`
 - **`plc_action`** — PLC/传送带动作（`action`: `forward`/`reverse`/`stop`），
   对接 `programs/WRC/plc_modbus.ConveyorController`；当前 WRC_FLOW 试点没有

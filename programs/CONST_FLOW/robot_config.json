@@ -1,6 +1,10 @@
 {
     "_comment": "CONST_FLOW：康斯特压力表全自动检定。MQTT 开发默认连本机 8870，现场改 host。点位坐标先占位，在编辑器「点位」里改。工位变多时按 station_<sequenceNumber> 手动加。",
     "active_project": "CONST_FLOW",
+    "flow_services": {
+        "_comment": "send_operation 节点「Service 通道」下拉框的可选项，格式 别名: ROS service 路径。加一行多一个通道，删一行少一个。robot_task 是默认通道，必须有，漏写会自动补上。",
+        "robot_task": "/robot_task"
+    },
     "robots": {
         "robot_a": {
             "host": "127.0.0.1",

@@ -1,0 +1,28 @@
+{
+  "id": "bt_sub_child",
+  "name": "子流程内容",
+  "description": "功能块单测，不是项目业务流程。",
+  "version": 1,
+  "enabled": false,
+  "start": "s",
+  "context_vars": {},
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "s",
+      "type": "set_variable",
+      "label": "s",
+      "params": {
+        "var": "child_ok",
+        "op": "set",
+        "value": "1"
+      },
+      "x": 40,
+      "y": 40
+    }
+  ],
+  "edges": [],
+  "role": "subflow"
+}

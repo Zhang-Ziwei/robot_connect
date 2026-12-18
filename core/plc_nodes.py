@@ -10,14 +10,18 @@ from plc_controller.common_plc import PlcConfigurationError, bool_value, client_
 logger = get_error_logger()
 
 
+def _default_plc(ctx, client):
+    plc = client or ctx.extra.get("plc_client")
+    if plc is None:
+        plc = client_from_config(ctx.extra.get("plc_config"))
+    return plc
+
+
 def _plc_client(node, ctx, client, param):
-    """留空 device 用这张图的默认 PLC；填写则用 plc_devices 里的另一台。"""
+    """留空或 shiyanshi_s7 用这张图的默认 PLC；其它名字用 plc_devices 里的那一台。"""
     device = param(node, ctx, "device")
-    if not isinstance(device, str) or not device.strip():
-        plc = client or ctx.extra.get("plc_client")
-        if plc is None:
-            plc = client_from_config(ctx.extra.get("plc_config"))
-        return plc
+    if not isinstance(device, str) or not device.strip() or device.strip() in ("shiyanshi_s7", "plc"):
+        return _default_plc(ctx, client)
     name = device.strip()
     cache = ctx.extra.get("_plc_device_clients")
     if not isinstance(cache, dict):
@@ -117,8 +121,11 @@ def build_plc_handlers(client=None, stop_event=None):
     }
 
 
-_DEVICE = {"name": "device", "type": "text", "label": "PLC 设备",
-            "hint": "留空使用默认 plc。填写时对应 robot_config.json 里 plc_devices 的名字，例如定容仪 iso、滴定仪 titration"}
+_DEVICE = {"name": "device", "type": "select", "label": "PLC 设备",
+            "options_source": "plc_devices", "allow_free_text": True,
+            "hint": "留空和 shiyanshi_s7 都走默认 plc：展厅是通讯 DB 的 S7 地址。"
+                    "shiyanshi_modbus 走原来的 Modbus 点号，本机当服务器，对方来连。"
+                    "iso、titration 是左侧仪器，调度作为 Modbus 客户端去连。"}
 _POINT = {"name": "point", "type": "text", "label": "PLC 点名", "required": True,
           "hint": "该 PLC 设备 points 里的名称；协议地址在点位配置中维护"}
 _TIMEOUT = {"name": "timeout", "type": "number", "label": "超时秒数", "default": 120}

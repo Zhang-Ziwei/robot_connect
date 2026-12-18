@@ -1,6 +1,10 @@
 {
     "_comment": "中粮图形化流程。active_project 设为 ZHONGLIANG，或把本文件挂到 /config/robot_config.json。导航坐标是占位，现场用编辑器「点位」改成实测值。上位机通知地址填 zhongliang.upper_url，响应 JSON 要带 success=true，表示这次通知已经处理完。",
     "active_project": "ZHONGLIANG",
+    "flow_services": {
+        "_comment": "send_operation 节点「Service 通道」下拉框的可选项，格式 别名: ROS service 路径。加一行多一个通道，删一行少一个。robot_task 是默认通道，必须有，漏写会自动补上。",
+        "robot_task": "/robot_task"
+    },
     "robots": {
         "robot_a": {
             "host": "127.0.0.1",

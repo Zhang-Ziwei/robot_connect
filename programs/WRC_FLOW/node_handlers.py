@@ -35,9 +35,10 @@ from hardware.task_utils import send_task_action
 from core.flow_engine import FlowNode, FlowContext
 
 from programs.WRC_FLOW.constants import (
-    NavigationPose, WRCFlowNavTolerance, WRCFlowService, WRC_FLOW_TASK_ACTION_SPEC,
-    WRCFlowPose,
+    NavigationPose, WRCFlowNavTolerance, WRC_FLOW_TASK_ACTION_SPEC,
+    WRCFlowPose, BUILTIN_SERVICES,
 )
+from core.flow_options import DEFAULT_SERVICE_ALIAS, get_flow_services, resolve_service_path
 
 logger = get_error_logger()
 _LOG = "WRC_FLOW"
@@ -151,8 +152,18 @@ def build_handler_registry(
         # 搬箱子（pick_up_box/put_down_box）需要显式传 params.service="robot_task_geely"，
         # 对照 programs/WRC/WRC.py 里 _send_component_service 用 ROBOT_TASK、
         # _send_box_service 用 ROBOT_TASK_GEELY 两个不同 service 的区分。
-        service_alias = node.params.get("service", "robot_task")
-        service_path = WRCFlowService.ROBOT_TASK_GEELY if service_alias == "robot_task_geely" else WRCFlowService.ROBOT_TASK
+        # 可选通道由 robot_config.flow_services 配置，robot_task 永远存在。
+        service_alias = ctx.render(node.params.get("service")) or DEFAULT_SERVICE_ALIAS
+        service_path = None
+        if call_type == "service":
+            service_path = resolve_service_path(service_alias, BUILTIN_SERVICES)
+            if service_path is None:
+                logger.error(
+                    _LOG,
+                    f"send_operation 节点 {node.id}：Service 通道 '{service_alias}' 未配置，"
+                    f"可用：{list(get_flow_services(BUILTIN_SERVICES))}（robot_config.json 的 flow_services）",
+                )
+                return False
 
         if call_type == "service":
             result = robot.send_service_request_task(
@@ -300,8 +311,8 @@ NODE_TYPE_SCHEMAS: Dict[str, Dict] = {
 # 注意：navigate / send_operation / update_step 都是跨项目通用节点，
 # 定义在 core/common_nodes.py，本文件只提供它们的 WRC 实现。
 
-#: WRC 的 service 通道：搬箱走吉利专用通道，零件抓放/装配走默认通道
-SERVICE_OPTIONS = ["robot_task", "robot_task_geely"]
+#: robot_config 没写 flow_services 时的默认通道；写了以配置为准（编辑器会按项目配置覆盖）
+SERVICE_OPTIONS = list(BUILTIN_SERVICES)
 
 #: 本项目实现了哪些通用节点
 COMMON_NODES = ["navigate", "send_operation", "update_step"]

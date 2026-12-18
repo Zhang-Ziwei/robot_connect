@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from infrastructure.error_logger import get_error_logger
 from core.flow_engine import FlowNode, FlowContext
+from core.flow_options import resolve_service_path
 
 from programs.KAIAO.KAIAO import (
     KAIAOHandler,
@@ -278,8 +279,13 @@ def build_handler_registry(kaiao: KAIAOHandler) -> Dict[str, Callable[[FlowNode,
             return False
 
         if node.params.get("call_type", "action") == "service":
+            alias = ctx.render(node.params.get("service")) or "robot_task"
+            service_path = resolve_service_path(alias, {"robot_task": KAIAOService.ROBOT_TASK})
+            if service_path is None:
+                logger.error(_LOG, f"[{robot_id}] Service 通道 '{alias}' 未配置（robot_config.json 的 flow_services）")
+                return False
             result = robot.send_service_request_task(
-                KAIAOService.ROBOT_TASK, task=task, area=area,
+                service_path, task=task, area=area,
                 extra_params=_with_task_only_id(extra), maxtime=timeout,
             )
         else:

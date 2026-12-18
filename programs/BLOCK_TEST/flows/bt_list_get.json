@@ -1,0 +1,128 @@
+{
+  "id": "bt_list_get",
+  "name": "取列表项",
+  "description": "功能块单测，不是项目业务流程。",
+  "version": 1,
+  "enabled": false,
+  "start": "hit",
+  "context_vars": {
+    "items": [
+      {
+        "id": "P3_1",
+        "kind": "a",
+        "placed": false
+      },
+      {
+        "id": "P3_2",
+        "kind": "b",
+        "placed": true
+      },
+      {
+        "id": "P3_3",
+        "kind": "b",
+        "placed": false
+      }
+    ],
+    "gate": "ok",
+    "cursor": 0
+  },
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "hit",
+      "type": "list_get",
+      "label": "hit",
+      "params": {
+        "list": "items",
+        "filter_field": "kind",
+        "filter_value": "b",
+        "exclude_field": "placed",
+        "exclude_value": true,
+        "match_var": "gate",
+        "match_value": "ok",
+        "index": "cursor",
+        "increment": true,
+        "into": "slot",
+        "expand": true,
+        "found_var": "has_item",
+        "total_var": "total",
+        "assign": [
+          {
+            "from": "id",
+            "to": "picked_id"
+          }
+        ],
+        "missing": "failure"
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "miss",
+      "type": "list_get",
+      "label": "miss",
+      "params": {
+        "list": "items",
+        "filter_field": "kind",
+        "filter_value": "nope",
+        "exclude_field": "placed",
+        "exclude_value": false,
+        "match_var": "gate",
+        "match_value": "no",
+        "index": "0",
+        "increment": false,
+        "into": "miss_slot",
+        "expand": false,
+        "found_var": "miss_found",
+        "total_var": "miss_total",
+        "assign": [
+          {
+            "from": "id",
+            "to": "miss_id"
+          }
+        ],
+        "missing": "success"
+      },
+      "x": 40,
+      "y": 170
+    },
+    {
+      "id": "show",
+      "type": "send_http",
+      "label": "发送 HTTP 指令",
+      "params": {
+        "method": "POST",
+        "headers": {},
+        "body": {
+          "picked_id": "{{picked_id}}",
+          "has_item": "{{has_item}}",
+          "total": "{{total}}",
+          "cursor": "{{cursor}}",
+          "kind": "{{kind}}",
+          "miss_found": "{{miss_found}}"
+        },
+        "timeout": 30,
+        "response_mode": "completed",
+        "url": "http://127.0.0.1:18200/hook",
+        "success_field": "ok",
+        "success_value": true
+      },
+      "x": 40,
+      "y": 300
+    }
+  ],
+  "edges": [
+    {
+      "source": "hit",
+      "target": "miss",
+      "when": "default"
+    },
+    {
+      "source": "miss",
+      "target": "show",
+      "when": "default"
+    }
+  ]
+}

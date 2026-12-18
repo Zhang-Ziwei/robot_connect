@@ -70,6 +70,7 @@ def call_task(
     area: str,
     extra_params: Optional[Dict[str, Any]] = None,
     timeout: float = ConstTimeout.ROBOT_ACTION,
+    service: str = ConstService.ROBOT_TASK,
 ) -> Tuple[bool, Dict[str, Any]]:
     if ctx.extra.get("dryrun"):
         timeout = min(float(timeout or ConstTimeout.ROBOT_ACTION), 15.0)
@@ -79,7 +80,7 @@ def call_task(
         f"发送机器人 {task} area={area} extra={extra} timeout={timeout}s",
     )
     result = robot.send_service_request_task(
-        ConstService.ROBOT_TASK, task=task, area=area,
+        service, task=task, area=area,
         extra_params=extra, maxtime=timeout,
     )
     parsed = result.parse_return_params() if result is not None else {}

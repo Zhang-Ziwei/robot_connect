@@ -1,0 +1,26 @@
+{
+  "id": "bt_fail_flow",
+  "name": "流程失败",
+  "description": "功能块单测，不是项目业务流程。",
+  "version": 1,
+  "enabled": false,
+  "start": "bad",
+  "context_vars": {},
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "bad",
+      "type": "fail_flow",
+      "label": "bad",
+      "params": {
+        "message": "自测失败",
+        "scope": "graph"
+      },
+      "x": 40,
+      "y": 40
+    }
+  ],
+  "edges": []
+}

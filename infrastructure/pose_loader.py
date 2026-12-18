@@ -44,13 +44,16 @@ _LOG = "PoseLoader"
 # 都不参与 "ALL" 模式（避免在 ALL 下悄悄抢走原项目的命令）。
 SUPPORTED_PROJECTS = frozenset({
     "TJSH", "ATC", "WRC", "WRC_FLOW", "AJL", "WAIC", "KAIAO", "KAIAO_FLOW",
-    "CONST_FLOW", "XINXIANG", "ZHANTING", "ZHONGLIANG", "ALL",
+    "CONST_FLOW", "XINXIANG", "ZHANTING", "ZHONGLIANG", "BLOCK_TEST", "ALL",
 })
 
 # 允许在 robot_config.json 里新增 defaults 之外点位的项目（见 load_nav_poses 的
 # allow_extra_keys 参数）。这些项目支持在图形编辑器里增删点位，配置里多出来的 key
 # 是正常操作而非拼写错误。这里要与各项目 constants.py 里传的 allow_extra_keys 保持一致。
-ALLOW_EXTRA_POSE_KEYS_PROJECTS = frozenset({"WRC_FLOW", "KAIAO", "KAIAO_FLOW", "CONST_FLOW", "XINXIANG", "ZHANTING", "ZHONGLIANG"})
+ALLOW_EXTRA_POSE_KEYS_PROJECTS = frozenset({
+    "WRC_FLOW", "KAIAO", "KAIAO_FLOW", "CONST_FLOW", "XINXIANG", "ZHANTING",
+    "ZHONGLIANG", "BLOCK_TEST",
+})
 
 # ── 项目配置优先级路径（共用于 active_project 与 navigation_poses）─────────
 _DOCKER_EXTERNAL_CONFIG = "/config/robot_config.json"

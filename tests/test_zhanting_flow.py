@@ -66,13 +66,14 @@ class TestZhantingFlow(unittest.TestCase):
         self.assertEqual(nodes['plc_handshake_8']['params']['ready_value'], 5)
         cfg = json.loads((ROOT / 'programs/ZHANTING/robot_config.json').read_text())
         plc = cfg['plc']
-        self.assertEqual(plc['host'], '192.168.217.40')
-        inputs = [p for p in plc['points'].values() if p['type'] == 'INT']
-        outputs = [p for p in plc['points'].values() if p['type'] == 'BOOL']
-        self.assertEqual([p['address'] for p in inputs], list(range(40000, 40019)))
-        self.assertEqual([p['address'] for p in outputs], list(range(9)))
-        self.assertTrue(all(p['access'] == 'read' and p['db'] == 2 for p in inputs))
-        self.assertTrue(all(p['access'] == 'write' and p['db'] == 2 for p in outputs))
+        self.assertEqual(plc['host'], '192.168.0.40')
+        self.assertEqual(plc['points']['detect_state']['byte'], 4)
+        modbus = cfg['plc_devices']['shiyanshi_modbus']['points']
+        inputs = [p for p in modbus.values() if p['type'] == 'INT']
+        self.assertEqual([p['address'] for p in inputs], list(range(19)))
+        self.assertEqual(modbus['detect_state']['address'], 2)
+        self.assertEqual(modbus['detect_dispense']['address'], 4)
+        self.assertEqual(modbus['device_reset']['address'], 10)
 
     def test_editor_exposes_common_nodes_and_manual_confirmation(self):
         from network.flow_api_server import PROJECT_ADAPTERS, _node_types_with_dynamic_options, _validate_graph

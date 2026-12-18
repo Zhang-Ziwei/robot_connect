@@ -10,9 +10,10 @@ from infrastructure.config_loader import load_config
 from infrastructure.error_logger import get_error_logger
 from hardware.task_utils import send_task_action
 from core.flow_engine import FlowNode, FlowContext
+from core.flow_options import resolve_service_path
 
 from programs.CONST_FLOW.constants import (
-    ConstTimeout, CONST_TASK_ACTION_SPEC, PoseType, RobotLiveStatus, HumanReason,
+    ConstTimeout, ConstService, CONST_TASK_ACTION_SPEC, PoseType, RobotLiveStatus, HumanReason,
 )
 from programs.CONST_FLOW.mqtt_adapter import ConSTMqttAdapter, station_seq_of
 from programs.CONST_FLOW import calsys_ops, robot_ops, station_logic
@@ -143,7 +144,12 @@ def build_handler_registry(
                 parsed = result.parse_return_params() or {}
             ctx.set("last_return_params", parsed)
             return bool(result)
-        ok, parsed = robot_ops.call_task(ctx, robot, task, area, extra_params, timeout)
+        alias = _param(node, ctx, "service", "robot_task")
+        service_path = resolve_service_path(alias, {"robot_task": ConstService.ROBOT_TASK})
+        if service_path is None:
+            logger.error(_LOG, f"send_operation 节点 {node.id}：Service 通道 '{alias}' 未配置（robot_config.json 的 flow_services）")
+            return False
+        ok, parsed = robot_ops.call_task(ctx, robot, task, area, extra_params, timeout, service=service_path)
         # 装表/拆表时机器人会带回 can_reinsert=false 表示表掉了。
         # 这种情况动作本身是成功的，但后面不能再重插，只能呼人工——
         # 所以不并进本节点的成功/失败，而是写成 gauge_dropped 让图上用条件分支判。

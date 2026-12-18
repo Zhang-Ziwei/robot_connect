@@ -35,7 +35,7 @@
 
 定容默认样品编号 1、棕色瓶、100ml、不混匀。滴定默认配方号 0、批次号 0。这些写在对应子流程的 `context_vars` 里，调用前若上下文已有同名变量则用上下文的值。约 2 小时还没两瓶都取走，等待子流程失败。状态 4、5 不当成完成。
 
-PLC 节点的「PLC 设备」留空时仍是右侧展厅 S7。填 `iso` 或 `titration` 时走 `plc_devices` 里的 Modbus 客户端（仪器自己是服务器）。点名、位号和默认参数见 [PLC设备控制与参数清单.md](PLC设备控制与参数清单.md)。
+PLC 节点的「PLC 设备」留空或选 `shiyanshi_s7` 时是右侧展厅 S7（通讯 DB 的字节地址）。选 `shiyanshi_modbus` 时，INT 是保持寄存器偏移（对方写的 40002 对应偏移 2），线圈从 0 起，本机当 Modbus 服务器。填 `iso` 或 `titration` 时走对应仪器的 Modbus 客户端。点名、位号和默认参数见 [PLC设备控制与参数清单.md](PLC设备控制与参数清单.md)。
 
 左侧机器人动作名还要对着现场改，当前图上是：
 
@@ -91,19 +91,20 @@ PLC 节点的「PLC 设备」留空时仍是右侧展厅 S7。填 `iso` 或 `tit
 
 点表里的 40000～40018 和 0～8 沿用新乡 Modbus 的编号习惯，只是逻辑点号，**不参与寻址也不推导字节偏移**；S7 实际按现场 TIA 工程 DB2 的结构定位，每个点的 `db` / `byte`（BOOL 再加 `bit`）都已按下表填实。INT 占两个字节，BOOL 占一位。配置里留 `null` 会在真实运行前被拒绝启动，演练不受影响。
 
-DB2 分两段：`WMS_PLC` 是机器人写给 PLC 的 9 个 BOOL，连续排在 0.0～1.0；`PLC_WMS` 是 PLC 给机器人的 19 个 INT，从字节 2 起每点两字节排到 38。
+通讯_DB（DB2）里，PLC 给调度的 INT 从字节 0 起，调度写给 PLC 的 BOOL 从字节 28 起。`address` 里的 40000 和 0～8 仍是旧逻辑点号，不参与寻址。开盖、关盖、二维码、伺服不在当前这张 DB 截图里，下表对应行仍是旧字节。
 
 | 点名 | 逻辑点号 | DB2 偏移 | 类型/权限 |
 |---|---|---|---|
-| `open_state` / `close_state` / `detect_state` | 40000 / 40001 / 40002 | 2 / 4 / 6 | INT，只读 |
-| `device_status` / `open_flow` / `detect_flow` | 40003 / 40004 / 40005 | 8 / 10 / 12 | INT，只读 |
-| `qr_1`～`qr_10` | 40006～40015 | 14～32 | INT，只读 |
-| `detect_lift_servo` / `detect_turntable_servo` / `open_lift_servo` | 40016 / 40017 / 40018 | 34 / 36 / 38 | INT，只读 |
-| `detect_dispense` / `detect_start` / `detect_pick` / `detect_finish` | 0 / 1 / 2 / 3 | 0.0 / 0.1 / 0.2 / 0.3 | BOOL，可写 |
-| `open_start` / `open_finish` / `close_start` / `close_finish` | 4 / 5 / 6 / 7 | 0.4 / 0.5 / 0.6 / 0.7 | BOOL，可写 |
-| `device_reset` | 8 | 1.0 | BOOL，可写 |
+| `open_state` / `close_state` | 40000 / 40001 | 2 / 4（旧值，现场 DB 未见这两点） | INT，只读 |
+| `detect_state` | 40002 | 4.0 | INT，只读 |
+| `device_status` / `open_flow` / `detect_flow` | 40003 / 40004 / 40005 | 8.0 / 10（旧值） / 12.0 | INT，只读 |
+| `qr_1`～`qr_10` | 40006～40015 | 14～32（旧值，现场 DB 未见） | INT，只读 |
+| `detect_lift_servo` / `detect_turntable_servo` / `open_lift_servo` | 40016 / 40017 / 40018 | 34 / 36 / 38（旧值，现场 DB 未见） | INT，只读 |
+| `detect_dispense` / `detect_start` / `detect_pick` / `detect_finish` | 线圈 4 / 5 / 6 / 7 | 28.4 / 28.5 / 28.6 / 28.7 | BOOL，可写 |
+| `open_start` / `open_finish` / `close_start` / `close_finish` | 4 / 5 / 6 / 7 | 0.4 / 0.5 / 0.6 / 0.7（旧值，现场 DB 未见） | BOOL，可写 |
+| `device_reset` | 8 | 29.2 | BOOL，可写 |
 
-9 个输出挤在同两个字节里，所以置位走读改写，只动自己那一位，不碰邻位。`tests/test_common_plc_s7.py` 用假传输层把这套映射钉住了：写 `open_start` 只置 0.4、读 `detect_state` 只取字节 6、二维码一次读字节 14 起 20 字节。
+检测输出和设备复位不在同一个字节，置位仍是读改写，只动自己那一位。`tests/test_common_plc_s7.py` 用假传输层把已核对的映射钉住：读 `detect_state` 取字节 4，写 `detect_dispense` 只置 28.4。
 
 二维码占 10 个连续字，必须一次读完——逐点读会在中途被 PLC 刷新，拼出新旧混合的码。图上用一个「PLC 读取」节点，点名 `qr_1`、连续读取点数 10，结果存进流程变量 `qr_codes`（10 个整数的列表），后续节点用 `{{qr_codes}}` 取用。默认读取时机是检测完成（状态 4）之后、倒第一杯废液之前；若现场是上料时就出码，把该节点拖到前面即可。`qr_codes` 目前只存不发，要上报请在图上接 HTTP 节点。
 

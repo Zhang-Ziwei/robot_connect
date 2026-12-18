@@ -1,0 +1,7 @@
+services:
+  send-probe:
+    build: .
+    image: send-probe:test
+    container_name: send-probe
+    network_mode: host
+    restart: unless-stopped

@@ -80,3 +80,10 @@ robot_control.lock
 # 含现场 IP/账号时可取消下一行注释，改为只提交 example
 # **/robot_config.json
 # !**/robot_config.example.json
+
+# 助手密钥只放本机这份文件或环境变量，示例文件可以进仓库
+infrastructure/assistant_config.json
+flow_assistant/eval_reports/
+
+# 本地参考仓库（各自独立 git，不进本仓库）
+rebuild/

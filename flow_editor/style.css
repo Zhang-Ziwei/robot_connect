@@ -157,7 +157,7 @@ select, input[type="text"], input[type="number"], textarea {
 .field-tip {
   position: fixed;
   z-index: 10000;
-  max-width: 280px;
+  max-width: 420px;
   padding: 8px 10px;
   background: #1b2433;
   color: var(--text);
@@ -958,9 +958,130 @@ button.no-perm {
   line-height: 18px;
   text-align: center;
 }
+.side-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  padding: 0 8px 0 0;
+  font-size: 13px;
+}
+.side-tab.on { color: var(--text); font-weight: 600; }
+#inspector h3 { display: flex; align-items: center; gap: 4px; }
+#inspector h3 .collapse-btn { margin-left: auto; }
+#assistant-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  height: calc(100% - 42px);
+}
+#assistant-log {
+  flex: 1;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.assistant-turn {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.assistant-question {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.45;
+  margin: 0 0 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.assistant-answer-tools { display: flex; gap: 6px; margin: 0 0 6px; }
+.assistant-fold, .assistant-delete { padding: 2px 8px; margin: 0; font-size: 12px; }
+.assistant-answer.folded .assistant-answer-tools { margin-bottom: 0; }
+.assistant-answer-body {
+  white-space: pre-wrap;
+}
+.assistant-answer.folded .assistant-answer-body { display: none; }
+.assistant-thinking {
+  color: var(--text-dim);
+  animation: assistant-think 1.2s ease-in-out infinite;
+}
+@keyframes assistant-think {
+  50% { opacity: 0.35; }
+}
+.assistant-shortcuts, .assistant-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#assistant-input { width: 100%; resize: vertical; }
+.node-link {
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+}
 .canvas-wrapper.proposal-open #node-layer,
 #canvas-wrapper.proposal-open #node-layer,
 #canvas-wrapper.proposal-open #edge-layer {
   pointer-events: none;
 }
 .modal-box.login-modal .modal-buttons button.primary { font-weight: 600; }
+
+/* 助手设置、选择题卡、提案卡、出处标记 */
+.assistant-settings { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+.assistant-settings summary { cursor: pointer; color: var(--text-dim); }
+#btn-assistant-api { margin: 4px 0 2px; }
+.assistant-api-form { display: flex; flex-direction: column; gap: 8px; max-height: 62vh; overflow: auto; }
+.assistant-api-row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.assistant-api-row > span { width: 9.5em; flex: none; color: var(--text-dim); }
+.assistant-api-row input, .assistant-api-row select { flex: 1; min-width: 0; }
+.assistant-api-row input[type="checkbox"] { flex: none; }
+.assistant-api-note, .assistant-api-error { margin: 0; font-size: 12px; color: var(--text-dim); }
+.assistant-api-error:empty { display: none; }
+.assistant-api-error { color: #f2545b; }
+.assistant-setting { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+.assistant-setting select { flex: 1; min-width: 0; }
+.assistant-mode-badge {
+  padding: 4px 8px; border-radius: 6px; font-size: 12px;
+  background: rgba(242, 193, 78, 0.15); color: #f2c14e;
+}
+.assistant-extras:empty { display: none; }
+.assistant-card {
+  margin: 0 0 10px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: rgba(255, 255, 255, 0.04);
+  white-space: normal;
+}
+.assistant-card .card-title { font-weight: 600; margin-bottom: 4px; }
+.assistant-card .card-why, .assistant-card .card-status { font-size: 12px; color: var(--text-dim); margin: 2px 0 6px; }
+.card-options { display: flex; flex-direction: column; gap: 6px; }
+.card-option { text-align: left; display: flex; flex-direction: column; gap: 2px; margin: 0; }
+.card-option.recommended { border-color: #35c471; }
+.card-option .option-detail { font-size: 12px; color: var(--text-dim); }
+.card-other { display: flex; gap: 6px; margin-top: 6px; }
+.card-other input { flex: 1; min-width: 0; }
+.evidence-badge { font-size: 11px; white-space: nowrap; cursor: help; }
+.evidence-badge.ok { color: #35c471; }
+.evidence-badge.warn { color: #f2c14e; }
+
+/* ── 机器人表格（配置文件窗口） / 外部值工具 / 点位读取选择机器人 ───────── */
+.robots-editor { margin: 8px 0 12px; }
+.robots-editor .robot-row {
+  display: grid;
+  grid-template-columns: 1.1fr 1.3fr 0.7fr 1.1fr 1.2fr 0.5fr 0.6fr;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.robots-editor .robot-head { font-size: 12px; color: #888; }
+.robots-editor .robot-row input[type="text"] { width: 100%; min-width: 0; box-sizing: border-box; }
+.robots-editor .robot-enabled { display: flex; justify-content: center; }
+.robots-editor > button { margin-top: 4px; }
+.signal-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.signal-tools .hint { flex-basis: 100%; margin: 2px 0 0; }
+.signal-name-input { width: 100%; box-sizing: border-box; }
+.live-pose-robot { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; }
+.signal-dialog label { display: block; margin: 6px 0; font-size: 13px; }
+.signal-dialog input.signal-name-input,
+.signal-dialog textarea.signal-params-input { width: 100%; box-sizing: border-box; display: block; margin-top: 4px; }
+.signal-dialog textarea.signal-params-input { font-family: monospace; }
+.signal-preview { background: rgba(127,127,127,.12); padding: 6px 8px; border-radius: 4px; font-size: 12px; max-height: 160px; overflow: auto; white-space: pre-wrap; }

@@ -48,10 +48,13 @@ _SERVER: Optional["XinxiangPlcServer"] = None
 class XinxiangPlcServer:
     """本机从站。检测模块作为主站连进来读写。"""
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 502, unit_id: int = 1):
+    def __init__(self, host: str = "0.0.0.0", port: int = 502, unit_id: int = 1,
+                 holding_count: int = None, coil_count: int = None):
         self.host = host or "0.0.0.0"
         self.port = int(port)
         self.unit_id = int(unit_id)
+        self._holding_count = int(holding_count or 0)
+        self._coil_count = int(coil_count or 0)
         self._lock = threading.Lock()
         self._running = False
         self._server = None
@@ -74,9 +77,10 @@ class XinxiangPlcServer:
             return False
 
         if self._context is None:
-            coils = [0] * max(PLCCoils.COIL_COUNT, 32)
-            # 图中 Static 到偏移 26（4014）；+8 给 pymodbus 1-based 寻址留余量
-            regs = [0] * max(PLCHoldingRegisters.HOLDING_REG_COUNT + 8, 32)
+            coils = [0] * max(PLCCoils.COIL_COUNT, 32, self._coil_count)
+            # 图中 Static 到偏移 26（4014）；+8 给 pymodbus 1-based 寻址留余量。
+            # holding_count 用来覆盖 40000 这类更高的保持寄存器。
+            regs = [0] * max(PLCHoldingRegisters.HOLDING_REG_COUNT + 8, 32, self._holding_count)
             store = DeviceContext(
                 di=ModbusSequentialDataBlock(0, [0] * 100),
                 co=ModbusSequentialDataBlock(0, coils),

@@ -49,10 +49,10 @@ python main.py          # 命令端口 8090 + 编辑器 8099
 | `known_handler_types` | 保存前校验「这个节点类型本项目有没有处理器」 |
 | `dryrun_adapter` | 「演练」按钮用哪套 mock 与自动信号 |
 | `poses_project` / `poses_config_dir` | 「📍 点位」面板读写哪份点位配置 |
-| `robot_options` | 节点参数里「机器人」下拉框的选项 |
+| `robot_options` | 节点参数里「机器人」下拉框的选项（项目 `robot_config.json` 的 `robots` 非空时以它为准，工具栏「🦾 机器人」里可增删改，只写 `robots` 段） |
 | `step_options` | 「记录状态步骤」的步骤名下拉框；给空数组就退化成自由文本 |
-| `service_options` | 「发送操作动作」的 Service 通道下拉框 |
-| `command_options` | 「等待外部命令」的事件名下拉框 |
+| `service_options` | 「发送操作动作」的 Service 通道默认清单；项目 `robot_config.json` 写了 `flow_services`（别名 → ROS service 路径）就以它为准，`robot_task` 必须有、漏写自动补回 |
+| `command_options` | 「等待外部命令」的事件名下拉框内置项；再加上 `robot_config.json` 的 `flow_signals`（节点里「＋ 添加外部值选项」写入，存成 `{命令名: 示例 params}`，同时生成「运行控制」模拟 HTTP 发送的模板）。外部系统用 `FLOW_SIGNAL`（`params.event_name`）或直接用该名字当 `cmd_type` 触发 |
 | `exclusive_enabled_flow` | 是否强制「只能激活一份入口流程」 |
 | `run_control` | 「🤖 运行控制」的按钮、分组、二次确认文案、命令模板、放行的命令白名单 |
 
@@ -108,7 +108,7 @@ GET /api/projects/<p>/robot-config 配置文件编辑器
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│ 工具栏：使用说明 / 项目 / 流程 / 激活 / 新建 / 输出 / 保存 / 校验 / 演练 │
+│ 工具栏：使用说明 / 项目 / 流程 / 激活 / 新建 / 机器人 / 输出 / 保存 / 校验 / 演练 │
 ├───────────┬───────────────────────────────────┬───────────────┤
 │           │                                   │               │
 │  节点面板  │             画布                  │   属性检查器   │
@@ -314,13 +314,15 @@ GET /api/projects/<p>/robot-config 配置文件编辑器
 `robot_config.json` 当前内容实时生成的（schema 里把字段标成 `"options_source": "poses"`
 即可，见 `programs/WRC_FLOW/node_handlers.py`）。
 
-点位弹窗顶部有 **「当前导航位姿」** 一块（和下面的点位表分开）：「读取当前位置」按钮
-和只读坐标区。临时连配置里的机器人，订阅导航里程计
-`/zj_humanoid/navigation/odom_info`（`ROSTopic.ROBOT_MOTION_STATE`），把当前位姿显示出来，
-**不写入点位表**。导航未开、该话题无数据时会失败，不会改去读底盘 odom。
+点位弹窗顶部有 **「当前导航位姿」** 一块（和下面的点位表分开）：「机器人」下拉框、
+「读取当前位置」按钮和只读坐标区。下拉框列出本项目 `robots` 里的编号，按所选的那一台
+临时连接，订阅导航里程计 `/zj_humanoid/navigation/odom_info`
+（`ROSTopic.ROBOT_MOTION_STATE`），把当前位姿显示出来，**不写入点位表**。
+导航未开、该话题无数据时会失败，不会改去读底盘 odom。指定了编号却不在配置里时直接失败，
+不会换成另一台。
 
 接口：`GET /api/projects/<项目>/current-pose`（也可 `GET|POST .../poses/current`，
-query 或 body 可带 `robot_id`）。
+query 或 body 带 `robot_id`，指定读哪一台）。
 
 > **注意**：正在运行的主程序仍在用它启动时加载的点位。改完要发 `RESET_SYSTEM`
 > 命令热重载（见 `infrastructure/pose_loader.reload_active_project_nav_poses`），
@@ -365,6 +367,9 @@ KAIAO / KAIAO_FLOW 同样开了 `allow_extra_keys`：编辑器里给 KAIAO 地�
 | 暂停 / 恢复 / 结束 | 面板按钮 | 无（一次性任务） |
 
 模拟发送的模板来自 `test_commands/*.json`，可改 JSON 后再发，效果等同 `curl` 打到 8090。
+另外，在「等待外部命令」节点里用「＋ 添加外部值选项」加的每一项（`robot_config.json`
+的 `flow_signals`），也会在这里多一条模板，`params` 用添加时填的内容。项目本来不开放
+模拟发送的，不加这些模板。
 
 前提：主程序 `main.py` 正在运行，且 `active_project` 已切到对应项目。主程序没起时
 面板会直接提示连不上命令端口。

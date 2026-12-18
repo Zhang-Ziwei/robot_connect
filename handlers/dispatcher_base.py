@@ -117,6 +117,9 @@ class BaseCmdDispatcher:
         self.reset_system_event = threading.Event()
         # 构建并缓存命令分发表（子类在此之后扩展）
         self._handler_map: Dict = self._build_handler_map()
+        # 命令放行前的通用检查：{cmd_type: guard(cmd_data) -> 错误文案或 None}。
+        # 项目无关的校验（比如开跑前机器人是否在线）注册在这里，不写进各项目目录。
+        self._command_guards: Dict = {}
         # 子类按配置注册项目后写入；GET_TASK_STATE 用来对照编辑器当前画布
         self.active_project: Optional[str] = None
 
@@ -185,6 +188,17 @@ class BaseCmdDispatcher:
             error_msg = f"未知的命令类型: {cmd_type}"
             logger.error("命令处理器", error_msg)
             return make_error_response(ErrorCode.UNKNOWN_CMD_TYPE, error_msg, cmd_id=cmd_id)
+
+        guard = self._command_guards.get(cmd_type)
+        if guard is not None:
+            try:
+                guard_error = guard(cmd_data)
+            except Exception as e:  # noqa: BLE001  检查本身出错不能挡住业务命令
+                logger.exception_occurred("命令处理器", f"命令前检查 {cmd_type}", e)
+                guard_error = None
+            if guard_error:
+                logger.warning("命令处理器", f"[命令前检查] {cmd_type} 被拦下: {guard_error}")
+                return make_error_response(ErrorCode.ROBOT_NOT_FOUND, guard_error, cmd_id=cmd_id)
 
         try:
             result = handler(cmd_data)

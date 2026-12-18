@@ -51,6 +51,7 @@ from programs.KAIAO_FLOW.KAIAO_FLOW import KAIAOFlowHandler
 from programs.CONST_FLOW.CONST_FLOW import CONSTFlowHandler
 from programs.XINXIANG.XINXIANG import XinxiangHandler
 from programs.ZHANTING.ZHANTING import ZhantingHandler
+from programs.BLOCK_TEST.BLOCK_TEST import BlockTestHandler
 from programs.ZHONGLIANG.ZHONGLIANG import ZhongliangHandler
 from handlers.dispatcher_base import BaseCmdDispatcher
 from infrastructure.pose_loader import get_active_project
@@ -127,6 +128,7 @@ class CmdHandler(BaseCmdDispatcher):
         self._xinxiang = None
         self._zhanting = None
         self._zhongliang = None
+        self._block_test = None
 
         # ── 读取激活项目，决定注册哪些命令 ───────────────────────────────
         active_project = get_active_project()
@@ -289,6 +291,46 @@ class CmdHandler(BaseCmdDispatcher):
             self.task_state_machine = self._zhongliang.task_state_machine
             self._handler_map.update(self._zhongliang.build_command_map())
 
+        # BLOCK_TEST：只跑编辑器里已激活的那一张单块图。不参与 ALL。
+        if active_project == "BLOCK_TEST":
+            self._block_test = BlockTestHandler(robots=self.robots)
+            self.task_state_machine = self._block_test.task_state_machine
+            self._handler_map.update(self._block_test.build_command_map())
+
+        self._register_flow_signal_commands()
+
+
+    def _register_flow_signal_commands(self):
+        """
+        所有图形化流程项目通用：外部系统能唤醒「等待外部命令」节点。
+          - FLOW_SIGNAL：params.event_name 指定要唤醒的外部值
+          - robot_config.flow_signals 里每个自定义外部值：直接用它当 cmd_type
+        项目自己已注册的同名命令不覆盖。
+        """
+        owner = None
+        for attr in ("_wrc_flow", "_kaiao_flow", "_const_flow", "_xinxiang",
+                     "_zhanting", "_zhongliang", "_block_test"):
+            candidate = getattr(self, attr, None)
+            if candidate is not None and hasattr(candidate, "_signal_bus"):
+                owner = candidate
+                break
+        if owner is None:
+            return
+        from core.flow_options import (
+            GENERIC_SIGNAL_COMMAND, get_flow_signals, make_launch_guard, make_signal_handler,
+        )
+
+        # 开跑前机器人检查：所有图形化流程项目统一在这里做，项目目录里不再各写一份
+        self._command_guards["PROCESS_BEGINS"] = make_launch_guard(
+            owner, lambda: self.robots, logger=logger,
+        )
+
+        def get_bus():
+            return getattr(owner, "_signal_bus", None)
+
+        self._handler_map.setdefault(GENERIC_SIGNAL_COMMAND, make_signal_handler(get_bus))
+        for name in get_flow_signals():
+            self._handler_map.setdefault(name, make_signal_handler(get_bus, name))
 
     def handle_pickup(self, cmd_data: Dict) -> Dict:
         """
@@ -3099,7 +3141,8 @@ class CmdHandler(BaseCmdDispatcher):
         for name, project in (("CONST_FLOW", self._const_flow),
                               ("XINXIANG", self._xinxiang),
                               ("ZHANTING", self._zhanting),
-                              ("ZHONGLIANG", self._zhongliang)):
+                              ("ZHONGLIANG", self._zhongliang),
+                              ("BLOCK_TEST", self._block_test)):
             if project is None:
                 continue
             try:

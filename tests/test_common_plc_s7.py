@@ -77,33 +77,32 @@ def test_shipped_config_is_fully_mapped():
             assert spec["bit"] in range(8), f"{name} 的 bit 未填"
 
 
-def test_bool_outputs_occupy_one_bit_each_without_gaps():
-    """WMS_PLC 的 9 个输出连续排在 0.0~1.0。"""
+def test_detect_points_follow_the_tia_db2():
+    """通讯_DB：检测状态在字节 4，四个检测输出在 28.4~28.7，复位在 29.2。"""
     points = zhanting_plc_config()["points"]
-    bools = [(s["byte"], s["bit"]) for s in points.values() if s["type"] == "BOOL"]
-    assert bools == [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6), (0, 7), (1, 0)]
-
-
-def test_int_inputs_are_two_bytes_apart_from_byte_two():
-    """PLC_WMS 的 19 个输入字从字节 2 起每点 2 字节，排到 38。"""
-    points = zhanting_plc_config()["points"]
-    ints = [s["byte"] for s in points.values() if s["type"] == "INT"]
-    assert ints == list(range(2, 40, 2))
+    assert points["detect_state"]["byte"] == 4
+    assert points["device_status"]["byte"] == 8
+    assert points["detect_flow"]["byte"] == 12
+    assert (points["detect_dispense"]["byte"], points["detect_dispense"]["bit"]) == (28, 4)
+    assert (points["detect_start"]["byte"], points["detect_start"]["bit"]) == (28, 5)
+    assert (points["detect_pick"]["byte"], points["detect_pick"]["bit"]) == (28, 6)
+    assert (points["detect_finish"]["byte"], points["detect_finish"]["bit"]) == (28, 7)
+    assert (points["device_reset"]["byte"], points["device_reset"]["bit"]) == (29, 2)
 
 
 def test_write_bool_preserves_neighbour_bits(client):
     """同字节里 8 个输出共存，置位必须读改写，不能整字节覆盖。"""
     plc, transport = client
-    plc.write("open_start", True)       # 0.4
-    assert transport.db[2][0] == 0b0001_0000
-    plc.write("detect_start", True)     # 0.1
-    assert transport.db[2][0] == 0b0001_0010
-    plc.write("open_start", False)
-    assert transport.db[2][0] == 0b0000_0010
-    # 设备复位在下一个字节，不能影响字节 0。
+    plc.write("detect_dispense", True)  # 28.4
+    assert transport.db[2][28] == 0b0001_0000
+    plc.write("detect_start", True)     # 28.5
+    assert transport.db[2][28] == 0b0011_0000
+    plc.write("detect_dispense", False)
+    assert transport.db[2][28] == 0b0010_0000
+    # 设备复位在下一个字节，不能影响字节 28。
     plc.write("device_reset", True)
-    assert transport.db[2][0] == 0b0000_0010
-    assert transport.db[2][1] == 0b0000_0001
+    assert transport.db[2][28] == 0b0010_0000
+    assert transport.db[2][29] == 0b0000_0100
 
 
 def test_read_bool_reads_its_own_bit(client):
@@ -119,7 +118,7 @@ def test_read_bool_reads_its_own_bit(client):
 def test_wait_keeps_polling_after_a_recv_timeout(client):
     plc, transport = client
     transport.fail_reads = 1
-    struct.pack_into(">h", transport.db[2], 6, 2)
+    struct.pack_into(">h", transport.db[2], 4, 2)
     assert plc.wait("detect_state", 2, timeout=1, poll=0.01) is True
     assert transport.connects == 2
 
@@ -166,11 +165,11 @@ def test_unreachable_peer_drops_the_session_so_the_next_read_reconnects(client):
 
 def test_read_int_uses_configured_byte(client):
     plc, transport = client
-    struct.pack_into(">h", transport.db[2], 6, 2)      # detect_state @ byte 6
+    struct.pack_into(">h", transport.db[2], 4, 2)      # detect_state @ byte 4
     struct.pack_into(">h", transport.db[2], 38, -1)    # open_lift_servo @ byte 38
     assert plc.read("detect_state") == 2
     assert plc.read("open_lift_servo") == -1
-    assert (2, 6, 2) in transport.reads
+    assert (2, 4, 2) in transport.reads
     assert (2, 38, 2) in transport.reads
 
 
@@ -190,6 +189,55 @@ def test_read_block_rejects_bool_and_bad_count(client):
         plc.read_block("open_start", 2)
     with pytest.raises(PlcConfigurationError):
         plc.read_block("qr_1", 0)
+
+
+def test_modbus_server_device_keeps_the_original_addresses():
+    """S7 用通讯 DB 的字节。Modbus 的 40002 是保持寄存器偏移 2，线圈仍从 0 起。"""
+    cfg = json.loads(open(os.path.join(ROOT, "programs", "ZHANTING", "robot_config.json"),
+                          encoding="utf-8").read())
+    device = cfg["plc_devices"]["shiyanshi_modbus"]
+    assert device["protocol"] == "modbus_server"
+    points = device["points"]
+    assert points["detect_state"]["address"] == 2
+    assert points["open_state"]["address"] == 0
+    assert points["open_lift_servo"]["address"] == 18
+    assert points["detect_dispense"]["address"] == 4
+    assert points["detect_start"]["address"] == 5
+    assert points["detect_finish"]["address"] == 7
+    assert points["device_reset"]["address"] == 10
+    assert cfg["plc"]["points"]["detect_state"]["byte"] == 4
+    assert (cfg["plc"]["points"]["detect_dispense"]["byte"],
+            cfg["plc"]["points"]["detect_dispense"]["bit"]) == (28, 4)
+
+
+def test_blank_and_s7_use_the_default_client():
+    from types import SimpleNamespace
+    from core.plc_nodes import _plc_client
+
+    sentinel = object()
+    ctx = SimpleNamespace(extra={"plc_client": sentinel})
+
+    def param(node, _ctx, name, default=None):
+        return node.params.get(name, default)
+
+    for device in ("", "shiyanshi_s7", "plc"):
+        node = SimpleNamespace(params={"device": device})
+        assert _plc_client(node, ctx, None, param) is sentinel
+
+
+def test_modbus_server_block_covers_the_original_registers():
+    pytest.importorskip("pymodbus")
+    from programs.XINXIANG.plc_client import XinxiangPlcServer
+
+    server = XinxiangPlcServer("127.0.0.1", 0, holding_count=40019, coil_count=9)
+    assert server.start(listen=False) is True
+    try:
+        assert server.read_register(2) == 0
+        assert server.write_register(2, 1) is True
+        assert server.read_register(2) == 1
+        assert server.write_coil(0, True) is True
+    finally:
+        server.close()
 
 
 def test_write_rejects_read_only_point(client):

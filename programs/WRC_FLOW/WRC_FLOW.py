@@ -38,7 +38,8 @@ logger = get_error_logger()
 _EXTERNAL_FLOWS_DIR = "/config/flows"
 _LOCAL_FLOWS_DIR = os.path.join(os.path.dirname(__file__), "flows")
 
-# 本项目参与"连续流程"闭环追踪的机器人（与 WRC.py 的约定一致）
+# 状态机里优先追踪的机器人（只影响 GET_TASK_STATE 的进度展示，不是"必须存在"的校验；
+# 开跑前的机器人检查见 core.flow_options.make_launch_guard）
 _FLOW_ROBOT_IDS = ("robot_a", "robot_b")
 
 
@@ -141,9 +142,6 @@ class WRCFlowHandler:
         flow_id, graph, err = require_one_enabled(_LOCAL_FLOWS_DIR)
         if err:
             return None, err
-        for robot_id in _FLOW_ROBOT_IDS:
-            if self._get_robot(robot_id) is None:
-                return None, f"机器人 {robot_id} 不存在"
         self._stop_event.clear()
         self._pause_event.set()
         self._process_active = True
@@ -197,23 +195,8 @@ class WRCFlowHandler:
                 cmd_id=cmd_id,
             )
 
-        # 注意：显式对照 _FLOW_ROBOT_IDS（本流程业务需要的机器人），而不是
-        # self._flow_robot_ids（初始化时按 self.robots 是否非空算出来的交集）——
-        # 否则当 self.robots 完全为空时，交集也是空列表，for 循环不会执行，
-        # 这个校验就会被跳过，流程会在没有任何机器人的情况下"假装"启动成功。
-        for robot_id in _FLOW_ROBOT_IDS:
-            if self._get_robot(robot_id) is None:
-                return make_error_response(
-                    ErrorCode.ROBOT_NOT_FOUND,
-                    f"机器人 {robot_id} 不存在",
-                    cmd_id=cmd_id,
-                )
-        if self._get_robot("robot_c") is None:
-            logger.warning(
-                "WRC_FLOW",
-                "robot_c 未配置：人工复位后图上的拆垛节点会失败，P1 不会置 FULL",
-            )
-
+        # 开跑前的机器人检查是所有流程项目通用的，统一在命令分发层做
+        # （core.flow_options.make_launch_guard），这里不再重复。
         flow_id, err = self._launch_enabled_flow(dict(params, cmd_id=cmd_id))
         if err:
             self._process_active = False

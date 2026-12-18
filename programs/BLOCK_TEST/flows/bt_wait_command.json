@@ -1,0 +1,56 @@
+{
+  "id": "bt_wait_command",
+  "name": "等待外部命令",
+  "description": "功能块单测，不是项目业务流程。",
+  "version": 1,
+  "enabled": true,
+  "start": "w",
+  "context_vars": {},
+  "layout": {
+    "direction": "TB"
+  },
+  "var_scope": {},
+  "nodes": [
+    {
+      "id": "w",
+      "type": "wait_for_command",
+      "label": "w",
+      "params": {
+        "event_name": "WAITING",
+        "var_prefix": "cmd",
+        "dryrun_params": {
+          "type": 0
+        }
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "show",
+      "type": "send_http",
+      "label": "发送 HTTP 指令",
+      "params": {
+        "method": "POST",
+        "headers": {},
+        "body": {
+          "event": "MANUAL_RESET_COMPLETED"
+        },
+        "timeout": 30,
+        "response_mode": "completed",
+        "url": "http://127.0.0.1:18200/hook",
+        "success_field": "ok",
+        "success_value": true
+      },
+      "x": 40,
+      "y": 170
+    }
+  ],
+  "edges": [
+    {
+      "id": "e0",
+      "source": "w",
+      "target": "show",
+      "when": "default"
+    }
+  ]
+}

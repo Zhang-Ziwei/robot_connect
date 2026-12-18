@@ -49,7 +49,7 @@ class ZhongliangHandler:
             self.robots, self.task_state_machine,
             get_robot=self._get_robot, stop_event=self._stop_event,
         )
-        if self._get_robot(_FLOW_ROBOT_ID) is not None and not get_require_process_begins():
+        if self.robots and not get_require_process_begins():
             error = self._launch({})
             if error:
                 logger.error(_LOG, error)
@@ -170,12 +170,6 @@ class ZhongliangHandler:
                 return make_error_response(
                     ErrorCode.ROBOT_BUSY,
                     "中粮流程仍在运行。请先 PROCESS_ENDED，再重新开始。",
-                    cmd_id=cmd_id,
-                )
-            if self._get_robot(_FLOW_ROBOT_ID) is None:
-                return make_error_response(
-                    ErrorCode.ROBOT_NOT_FOUND,
-                    "请先发送 START_WORKING 连接 robot_a",
                     cmd_id=cmd_id,
                 )
             error = self._launch(dict(params, cmd_id=cmd_id))

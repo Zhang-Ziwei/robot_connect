@@ -1,0 +1,32 @@
+{
+  "id": "bt_send_http",
+  "name": "发送 HTTP 指令",
+  "description": "功能块单测，不是项目业务流程。",
+  "version": 1,
+  "enabled": false,
+  "start": "h",
+  "context_vars": {},
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "h",
+      "type": "send_http",
+      "label": "h",
+      "params": {
+        "url": "http://127.0.0.1:18200/hook",
+        "method": "POST",
+        "body": {
+          "ping": 1
+        },
+        "success_field": "ok",
+        "success_value": true,
+        "timeout": 5
+      },
+      "x": 40,
+      "y": 40
+    }
+  ],
+  "edges": []
+}

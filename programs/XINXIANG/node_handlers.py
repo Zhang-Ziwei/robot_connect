@@ -7,6 +7,7 @@ import threading
 from typing import Any, Callable, Dict, Optional
 
 from core.flow_engine import FlowContext, FlowNode
+from core.flow_options import resolve_service_path
 from core.plc_nodes import build_plc_handlers
 from core.http_nodes import build_http_handlers
 from infrastructure.config_loader import load_config
@@ -54,11 +55,9 @@ def _as_extra_params(value: Any) -> Dict[str, Any]:
     return {}
 
 
-def _service_path(alias: Any) -> str:
-    name = str(alias or "robot_task").strip()
-    if name in ("", "robot_task", XinxiangService.ROBOT_TASK):
-        return XinxiangService.ROBOT_TASK
-    return name if name.startswith("/") else XinxiangService.ROBOT_TASK
+def _service_path(alias: Any) -> Optional[str]:
+    # 通道别名读 robot_config.flow_services；没配置的别名退回默认 robot_task，保持原行为
+    return resolve_service_path(alias, {"robot_task": XinxiangService.ROBOT_TASK})
 
 
 def build_handler_registry(
@@ -139,8 +138,13 @@ def build_handler_registry(
             timeout = min(timeout, 15.0)
         logger.info(_LOG, f"[{robot_id}] robot_task {call_type} task={task} extra={extra_params}")
         if call_type == "service":
+            alias = _param(node, ctx, "service", "robot_task")
+            service_path = _service_path(alias)
+            if service_path is None:
+                logger.error(_LOG, f"send_operation 节点 {node.id}：Service 通道 '{alias}' 未配置（robot_config.json 的 flow_services）")
+                return False
             result = robot.send_service_request_task(
-                _service_path(_param(node, ctx, "service", "robot_task")),
+                service_path,
                 task=task, area=area, extra_params=extra_params, maxtime=timeout,
             )
             ok = bool(result)

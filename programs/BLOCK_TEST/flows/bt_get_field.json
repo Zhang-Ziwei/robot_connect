@@ -1,0 +1,54 @@
+{
+  "id": "bt_get_field",
+  "name": "取字段",
+  "description": "功能块单测，不是项目业务流程。",
+  "version": 1,
+  "enabled": false,
+  "start": "g",
+  "context_vars": {},
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "g",
+      "type": "get_field",
+      "label": "g",
+      "params": {
+        "source": "",
+        "paths": "missing_name",
+        "default": "fallback",
+        "var": "out",
+        "cast": "str"
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "show",
+      "type": "send_http",
+      "label": "发送 HTTP 指令",
+      "params": {
+        "method": "POST",
+        "headers": {},
+        "body": {
+          "out": "{{out}}"
+        },
+        "timeout": 30,
+        "response_mode": "completed",
+        "url": "http://127.0.0.1:18200/hook",
+        "success_field": "ok",
+        "success_value": true
+      },
+      "x": 40,
+      "y": 170
+    }
+  ],
+  "edges": [
+    {
+      "source": "g",
+      "target": "show",
+      "when": "default"
+    }
+  ]
+}

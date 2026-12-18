@@ -1,9 +1,13 @@
 {
     "_comment": "展厅图形化流程。S7 地址仅为逻辑点号，db/byte/bit 必须按现场 PLC 工程填写。人工完成上料后发送 ZHANTING_LOADED。",
     "active_project": "ZHANTING",
+    "flow_services": {
+        "_comment": "send_operation 节点「Service 通道」下拉框的可选项，格式 别名: ROS service 路径。加一行多一个通道，删一行少一个。robot_task 是默认通道，必须有，漏写会自动补上。",
+        "robot_task": "/robot_task"
+    },
     "robots": {
         "robot_a": {
-            "host": "192.168.0.244",
+            "host": "127.0.0.1",
             "port": "9090",
             "robot_type": "robot_a",
             "enabled": true,
@@ -11,8 +15,8 @@
         },
         "robot_b": {
             "_comment": "右侧机台，仅双机台流程 zhanting_dual 使用。填好这台机器人的 rosbridge 后把 enabled 改为 true。默认关闭，避免启动时对一个还不存在的地址无限重连，把原来的单机台流程卡住。",
-            "host": "192.168.0.245",
-            "port": "9090",
+            "host": "127.0.0.1",
+            "port": "9091",
             "robot_type": "robot_b",
             "enabled": true,
             "navigation_map": ""
@@ -42,7 +46,7 @@
         "ZHANTING": {}
     },
     "plc": {
-        "_comment": "S7 连接 192.168.0.40:102，全部点位在 DB2。byte/bit 按现场 TIA 工程 DB2 布局填写：WMS_PLC（机器人输出 BOOL）占 0.0~1.0，PLC_WMS（机器人输入 INT）占 2~38。address 字段只是对照文本点表的逻辑点号，不参与寻址。rack=0/slot=1 待现场核对。",
+        "_comment": "S7 连接 192.168.0.40:102，点位在通讯_DB（DB2）。address 是旧的 Modbus 逻辑点号，不参与寻址，真正读写看 db/byte/bit。现场 DB：PLC_WMS 从字节 0 起是 INT（检测模块状态=4.0，设备状态显示=8.0，分析检测流程=12.0）；WMS_PLC 从字节 28 起是 BOOL（检测放料移位=28.4，检测启动=28.5，检测取料移位=28.6，检测取料完成=28.7，设备复位=29.2）。开盖、关盖、二维码、伺服不在这张 DB 截图里，那些点的 byte/bit 仍是旧值。",
         "enabled": true,
         "protocol": "s7",
         "host": "192.168.0.40",
@@ -72,7 +76,7 @@
                 "type": "INT",
                 "access": "read",
                 "db": 2,
-                "byte": 6
+                "byte": 4
             },
             "device_status": {
                 "label": "设备状态显示",
@@ -208,8 +212,8 @@
                 "type": "BOOL",
                 "access": "write",
                 "db": 2,
-                "byte": 0,
-                "bit": 0
+                "byte": 28,
+                "bit": 4
             },
             "detect_start": {
                 "label": "检测模块启动",
@@ -217,8 +221,8 @@
                 "type": "BOOL",
                 "access": "write",
                 "db": 2,
-                "byte": 0,
-                "bit": 1
+                "byte": 28,
+                "bit": 5
             },
             "detect_pick": {
                 "label": "检测模块取料移位",
@@ -226,8 +230,8 @@
                 "type": "BOOL",
                 "access": "write",
                 "db": 2,
-                "byte": 0,
-                "bit": 2
+                "byte": 28,
+                "bit": 6
             },
             "detect_finish": {
                 "label": "检测模块取料完成",
@@ -235,8 +239,8 @@
                 "type": "BOOL",
                 "access": "write",
                 "db": 2,
-                "byte": 0,
-                "bit": 3
+                "byte": 28,
+                "bit": 7
             },
             "open_start": {
                 "label": "开盖启动",
@@ -280,14 +284,193 @@
                 "type": "BOOL",
                 "access": "write",
                 "db": 2,
-                "byte": 1,
-                "bit": 0
+                "byte": 29,
+                "bit": 2
             }
         },
         "io_timeout": 5
     },
     "plc_devices": {
-        "_comment": "左侧机台两台仪器。调度不发初始化（位号 60=2），现场需先让设备处于就绪（位号 0=1）。Modbus 地址与范例脚本一致，0 和 60 就是保持寄存器号。",
+        "_comment": "节点「PLC 设备」留空或选 shiyanshi_s7 用上面的 plc（通讯 DB）。选 shiyanshi_modbus 时 INT 是保持寄存器偏移：对方写的 40002 落在偏移 2（40000 为 0）。BOOL 按通讯 DB 从 28.0 起的位序：前 4 位是预留，检测放料移位是第 5 位（线圈 4）。本机监听，对方作为客户端连进来。iso、titration 是左侧仪器。",
+        "shiyanshi_modbus": {
+            "label": "展厅 Modbus 服务端",
+            "enabled": true,
+            "protocol": "modbus_server",
+            "host": "0.0.0.0",
+            "port": 502,
+            "unit_id": 1,
+            "io_timeout": 5,
+            "points": {
+                "open_state": {
+                    "label": "开盖模块状态",
+                    "address": 0,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "close_state": {
+                    "label": "关盖模块状态",
+                    "address": 1,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "detect_state": {
+                    "label": "检测模块状态",
+                    "address": 2,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "device_status": {
+                    "label": "设备状态显示",
+                    "address": 3,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "open_flow": {
+                    "label": "开盖模块流程",
+                    "address": 4,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "detect_flow": {
+                    "label": "分析检测流程",
+                    "address": 5,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "qr_1": {
+                    "label": "发送二维码[1]",
+                    "address": 6,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "qr_2": {
+                    "label": "发送二维码[2]",
+                    "address": 7,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "qr_3": {
+                    "label": "发送二维码[3]",
+                    "address": 8,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "qr_4": {
+                    "label": "发送二维码[4]",
+                    "address": 9,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "qr_5": {
+                    "label": "发送二维码[5]",
+                    "address": 10,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "qr_6": {
+                    "label": "发送二维码[6]",
+                    "address": 11,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "qr_7": {
+                    "label": "发送二维码[7]",
+                    "address": 12,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "qr_8": {
+                    "label": "发送二维码[8]",
+                    "address": 13,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "qr_9": {
+                    "label": "发送二维码[9]",
+                    "address": 14,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "qr_10": {
+                    "label": "发送二维码[10]",
+                    "address": 15,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "detect_lift_servo": {
+                    "label": "检测升降伺服",
+                    "address": 16,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "detect_turntable_servo": {
+                    "label": "检测转盘伺服",
+                    "address": 17,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "open_lift_servo": {
+                    "label": "开盖升降伺服",
+                    "address": 18,
+                    "type": "INT",
+                    "access": "read"
+                },
+                "detect_dispense": {
+                    "label": "检测模块放料移位",
+                    "address": 4,
+                    "type": "BOOL",
+                    "access": "write"
+                },
+                "detect_start": {
+                    "label": "检测模块启动",
+                    "address": 5,
+                    "type": "BOOL",
+                    "access": "write"
+                },
+                "detect_pick": {
+                    "label": "检测模块取料移位",
+                    "address": 6,
+                    "type": "BOOL",
+                    "access": "write"
+                },
+                "detect_finish": {
+                    "label": "检测模块取料完成",
+                    "address": 7,
+                    "type": "BOOL",
+                    "access": "write"
+                },
+                "open_start": {
+                    "label": "开盖启动",
+                    "address": 16,
+                    "type": "BOOL",
+                    "access": "write"
+                },
+                "open_finish": {
+                    "label": "开盖取料完成",
+                    "address": 17,
+                    "type": "BOOL",
+                    "access": "write"
+                },
+                "close_start": {
+                    "label": "关盖启动",
+                    "address": 18,
+                    "type": "BOOL",
+                    "access": "write"
+                },
+                "close_finish": {
+                    "label": "关盖取料完成",
+                    "address": 19,
+                    "type": "BOOL",
+                    "access": "write"
+                },
+                "device_reset": {
+                    "label": "设备复位",
+                    "address": 10,
+                    "type": "BOOL",
+                    "access": "write"
+                }
+            }
+        },
         "iso": {
             "label": "全自动定容仪",
             "enabled": true,

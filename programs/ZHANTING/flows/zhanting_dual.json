@@ -2,8 +2,8 @@
   "id": "zhanting_dual",
   "name": "展厅双机台：左侧定容滴定，右侧分液检测",
   "description": "左侧机器人 A，右侧机器人 B。上料后同时做左侧预备动作，以及开盖、倒液、把试剂瓶放到右侧机器人前。开盖取料完成立刻开始右侧机台，不等预备动作。左侧机台要等开盖取料完成和预备动作都成功，可以和右侧机台重叠。两侧都完成才结束。",
-  "enabled": true,
-  "start": "begin",
+  "enabled": false,
+  "start": "plc_handshake_1",
   "layout": {
     "direction": "TB"
   },
@@ -172,7 +172,8 @@
         "ready_value": 1,
         "timeout": 120,
         "reset_after": true,
-        "done_value": 3
+        "done_value": 3,
+        "device": "shiyanshi_modbus"
       },
       "x": 1140,
       "y": 540
@@ -187,7 +188,8 @@
         "ready_value": 3,
         "timeout": 120,
         "reset_after": true,
-        "pulse_seconds": 0.2
+        "pulse_seconds": 0.2,
+        "device": "shiyanshi_modbus"
       },
       "x": 1140,
       "y": 640
@@ -202,7 +204,8 @@
         "ready_value": 3,
         "timeout": 120,
         "reset_after": true,
-        "pulse_seconds": 0.2
+        "pulse_seconds": 0.2,
+        "device": "shiyanshi_modbus"
       },
       "x": 1180,
       "y": 380
@@ -227,7 +230,8 @@
         "ready_value": 1,
         "timeout": 120,
         "reset_after": true,
-        "done_value": 3
+        "done_value": 3,
+        "device": "shiyanshi_modbus"
       },
       "x": 1180,
       "y": 260

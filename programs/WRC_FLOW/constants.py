@@ -99,6 +99,14 @@ class WRCFlowService:
     ROBOT_TASK_GEELY = "/robot_task_geely"
 
 
+#: WRC_FLOW 内置的 Service 通道：robot_config 没写 flow_services 时用这两个
+#: （搬箱走吉利专用通道，零件抓放/装配走默认通道）。增减见 core/flow_options.py。
+BUILTIN_SERVICES = {
+    "robot_task": WRCFlowService.ROBOT_TASK,
+    "robot_task_geely": WRCFlowService.ROBOT_TASK_GEELY,
+}
+
+
 WRC_FLOW_TASK_ACTION_SPEC = ActionSpec(
     goal_topic=ROSTopic.ROBOT_TASK_ACTION_GOAL,
     feedback_topic=ROSTopic.ROBOT_TASK_ACTION_FEEDBACK,

@@ -34,6 +34,11 @@
         "_comment": "true=必须先 PROCESS_BEGINS 才开跑（展会默认）。上位机另有开任务指令时设 false。",
         "require_process_begins": true
     },
+    "flow_services": {
+        "_comment": "send_operation 节点「Service 通道」下拉框的可选项，格式 别名: ROS service 路径。增加一行就多一个通道，删掉一行就少一个。robot_task 是默认通道，必须有，漏写会自动补上。保存配置后编辑器下拉框立即刷新。",
+        "robot_task": "/robot_task",
+        "robot_task_geely": "/robot_task_geely"
+    },
     "robot_connection": {
         "reconnect_max_attempts": null,
         "reconnect_interval": 5,

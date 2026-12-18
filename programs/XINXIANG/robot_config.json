@@ -1,6 +1,10 @@
 {
     "_comment": "XINXIANG：定量分液、上料检测、数据采集。START_WORKING 只连机器人，发 PROCESS_BEGINS 才开跑。点位坐标先占位，在编辑器「点位」里改。PLC：本机作 Modbus TCP 服务器，检测模块当客户端连进来。",
     "active_project": "XINXIANG",
+    "flow_services": {
+        "_comment": "send_operation 节点「Service 通道」下拉框的可选项，格式 别名: ROS service 路径。加一行多一个通道，删一行少一个。robot_task 是默认通道，必须有，漏写会自动补上。",
+        "robot_task": "/robot_task"
+    },
     "robots": {
         "robot_a": {
             "host": "127.0.0.1",

@@ -1,0 +1,9 @@
+# 流程图助手专用，Python 3.11。不要装进机器人镜像，机器人仍是 Python 3.9。
+# conda create -n flow_assistant python=3.11 -y
+# conda run -n flow_assistant pip install -r requirements-assistant.txt
+# conda run -n flow_assistant python -m flow_assistant
+#
+# pydantic-ai 的完整包会带上各家云厂商依赖。助手只用 OpenAI 兼容接口，所以装 slim。
+openai>=2.49
+openai-agents>=0.9
+pydantic-ai-slim[openai]>=1

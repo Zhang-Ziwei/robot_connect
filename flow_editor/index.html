@@ -22,6 +22,7 @@
 
   <button id="btn-flow-enabled" title="打开后对应命令才会跑这份流程">○ 激活</button>
   <button id="btn-new-flow" title="新建一个空流程">＋ 新建</button>
+  <button id="btn-robots" title="增加 / 删除 / 修改本项目的机器人（只写 robot_config.json 的 robots 段）">🦾 机器人</button>
   <button id="btn-export" title="把流程下载到本机，软件更新后可再导入">⬇ 输出</button>
   <button id="btn-save" title="保存当前流程到服务器">💾 保存</button>
   <span class="toolbar-sep" aria-hidden="true"></span>
@@ -76,9 +77,43 @@
   </div>
 
   <aside id="inspector">
-    <h3>节点属性 <button id="btn-collapse-inspector" class="collapse-btn" title="折叠面板，给画布让出空间">»</button></h3>
+    <h3>
+      <button type="button" id="tab-props" class="side-tab on">属性</button>
+      <button type="button" id="tab-assistant" class="side-tab" hidden>助手</button>
+      <button id="btn-collapse-inspector" class="collapse-btn" title="折叠面板，给画布让出空间">»</button>
+    </h3>
     <div id="inspector-body">
       <p class="hint">点击功能块编辑参数。在空白处拖出矩形可框选多个功能块和连线</p>
+    </div>
+    <div id="assistant-pane" hidden>
+      <p id="assistant-notice" class="hint"></p>
+      <div id="assistant-log"></div>
+      <p class="hint">这个流程保留最近 20 条回答，更早的会自动去掉。刷新页面后还在。</p>
+      <div class="assistant-shortcuts">
+        <button type="button" id="btn-ask-graph">解释这张图</button>
+        <button type="button" id="btn-ask-node">解释选中的功能块</button>
+        <button type="button" id="btn-ask-error">为什么校验或演练失败了</button>
+      </div>
+      <details id="assistant-settings" class="assistant-settings">
+        <summary>助手设置</summary>
+        <label id="assistant-edit-row" class="assistant-setting">
+          <input type="checkbox" id="assistant-edit-toggle"> 允许助手提出改图提案
+        </label>
+        <p id="assistant-edit-hint" class="hint"></p>
+        <label class="assistant-setting">回答方式
+          <select id="assistant-style">
+            <option value="guide">引导：解释得细，改图时最多问 3 道选择题</option>
+            <option value="fast">快速：直接给结论，改图时最多问 1 道选择题</option>
+          </select>
+        </label>
+        <button type="button" id="btn-assistant-api">接口配置</button>
+      </details>
+      <div id="assistant-mode-badge" class="assistant-mode-badge" hidden>改图已开启：助手只给提案，你接受后自己保存</div>
+      <textarea id="assistant-input" rows="3" placeholder="问这张图、某个功能块，或一次失败"></textarea>
+      <div class="assistant-actions">
+        <button type="button" id="btn-assistant-send">发送</button>
+        <button type="button" id="btn-assistant-cancel" hidden>取消</button>
+      </div>
     </div>
   </aside>
 

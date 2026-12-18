@@ -1,0 +1,24 @@
+{
+  "enabled": false,
+  "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+  "api_key_env": "ARK_API_KEY",
+  "model": "ep-doubao",
+  "provider": "ark",
+  "runtime": "minimal",
+  "routing": {
+    "enabled": true,
+    "router": {"model": "ep-doubao"},
+    "simple": {"model": "ep-doubao"},
+    "normal": {"model": "ep-doubao"},
+    "hard": {"model": "ep-kimi"}
+  },
+  "max_context_tokens": 64000,
+  "request_timeout_seconds": 120,
+  "daily_token_budget": 2000000,
+  "listen_host": "127.0.0.1",
+  "listen_port": 8100,
+  "editor_base_url": "http://127.0.0.1:8099",
+  "edit_tier": "normal",
+  "edit_turn_timeout_seconds": 900,
+  "ask_timeout_seconds": 600
+}

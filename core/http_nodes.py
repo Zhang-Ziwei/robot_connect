@@ -162,7 +162,7 @@ def build_http_handlers(
                 result_var = result_var.strip()
 
             if ctx.extra.get("dryrun"):
-                # 演练允许未填设备地址和动作映射，绝不发送 HTTP。
+                # 演练不向任何地址发 HTTP，只模拟完成字段。
                 path = success_field.strip() if isinstance(success_field, str) and success_field.strip() else "success"
                 simulated: Dict[str, Any] = {}
                 current = simulated
@@ -258,9 +258,14 @@ NODE_TYPE_SCHEMAS = {
             {"name": "body", "type": "json", "label": "JSON 请求体", "default": {}},
             {"name": "timeout", "type": "number", "label": "超时秒数", "default": 30},
             {"name": "success_field", "type": "text", "label": "动作完成字段", "required": True,
-             "hint": "JSON 点路径，例如 data.completed；必须表示动作已完成"},
+             "hint": "发送 HTTP 之后，对方回传 JSON 里用来表示动作已经做完的参数名，按点路径填写。"
+                     "例如回传 {\"success\": true}，这里填 success；"
+                     "回传 {\"data\": {\"completed\": true}}，这里填 data.completed。"
+                     "HTTP 200 只说明请求送到了，要靠这个参数名对上才算做完。"},
             {"name": "success_value", "type": "json", "label": "动作完成值", "required": True,
-             "hint": "例如 true、0 或字符串；仅收到/接受指令不代表完成"},
+             "hint": "对方回传里，上面那个参数必须等于这个值，才算动作做完。按 JSON 填写，类型要和回传一致。"
+                     "例如回传 {\"success\": true}，完成字段填 success，这里填 true。"
+                     "true 不等于 1，也不等于字符串 \"true\"。对方只回复已收到或已排队，不能当成完成。"},
             {"name": "response_mode", "type": "select", "label": "响应语义",
              "options": ["completed"], "default": "completed"},
             {"name": "result_var", "type": "text", "label": "完整响应保存到变量"},

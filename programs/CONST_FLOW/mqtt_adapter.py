@@ -171,6 +171,11 @@ class ConSTMqttAdapter:
             self._live_status = RobotLiveStatus.CALL_HUMAN
         self._human_cleared.clear()
         logger.warning(_LOG, f"呼叫人工 reason={self.human_reason}")
+        # 这条的对外报文就是 live（needHuman / humanReason）。心跳还没起来时也要发出去。
+        if not self.connected and not self.connect():
+            logger.error(_LOG, "呼叫人工时 MQTT 未连上，live 没有发出")
+            return
+        self._publish_live()
 
     def human_handled(self):
         with self._lock:

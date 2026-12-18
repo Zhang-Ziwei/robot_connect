@@ -45,8 +45,9 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from infrastructure.error_logger import get_error_logger
 from infrastructure.config_loader import get_flow_api_server_config
 from core.common_nodes import COMMON_NODE_TYPE_SCHEMAS
+from core.flow_options import build_services, get_signal_params, merge_signal_options, normalize_signal_names
 from infrastructure.auth import (
-    Perm, PROJECT_SCOPED_PERMS, ROLE_LABELS,
+    Perm, PROJECT_SCOPED_PERMS, ROLE_LABELS, Role,
     has_any_account, load_auth_config, login as auth_login,
     login_mode as auth_login_mode, logout as auth_logout, principal_for_token,
     status_line as auth_status_line,
@@ -467,7 +468,54 @@ def _load_zhongliang_adapter():
     }
 
 
+def _load_block_test_adapter():
+    from programs.BLOCK_TEST import dryrun_adapter, node_handlers
+    return {
+        "display_name": "功能块测试",
+        "local_flows_dir": os.path.join(_REPO_ROOT, "programs", "BLOCK_TEST", "flows"),
+        "project_node_schemas": node_handlers.NODE_TYPE_SCHEMAS,
+        "common_nodes": node_handlers.COMMON_NODES,
+        "hidden_node_types": node_handlers.HIDDEN_NODE_TYPES,
+        "known_handler_types": (
+            list(node_handlers.NODE_TYPE_SCHEMAS) + list(node_handlers.COMMON_NODES)
+        ),
+        "dryrun_adapter": dryrun_adapter,
+        "poses_project": "BLOCK_TEST",
+        "poses_config_dir": os.path.join(_REPO_ROOT, "programs", "BLOCK_TEST"),
+        "robot_options": ["robot_a"],
+        "step_options": node_handlers.STEP_OPTIONS,
+        "service_options": node_handlers.SERVICE_OPTIONS,
+        "command_options": ["MANUAL_RESET_COMPLETED", "manual_reset"],
+        "exclusive_enabled_flow": True,
+        "run_control": {
+            "hint": "启动只连接机器人。流程开始才执行已激活的那一张图，并按节点上的地址真实发送。演练仍然不向外发送。同一时间只激活一张图。",
+            "buttons": [
+                {"action": "begin", "text": "启动", "cmd": "START_WORKING", "group": "power",
+                 "hint": "连接机器人。完成后点「流程开始」才会跑已激活的图。"},
+                {"action": "reset_system", "text": "重置系统", "cmd": "RESET_SYSTEM", "group": "power",
+                 "confirm": True, "danger": True},
+                {"action": "process_begins", "text": "流程开始", "cmd": "PROCESS_BEGINS", "group": "flow",
+                 "hint": "执行当前已激活的那一张功能块图。先启动连上机器人。"},
+                {"action": "pause", "text": "流程暂停", "cmd": "PROCESS_PAUSED", "group": "flow"},
+                {"action": "resume", "text": "流程恢复", "cmd": "PROCESS_RESUMED", "group": "flow"},
+                {"action": "end", "text": "流程结束", "cmd": "PROCESS_ENDED", "group": "flow",
+                 "confirm": True},
+            ],
+            "command_templates": [
+                {"label": "人工复位完成",
+                 "path": "test_commands/MANUAL_RESET_COMPLETED_command.json"},
+            ],
+            "allowed_commands": [
+                "START_WORKING", "RESET_SYSTEM", "GET_TASK_STATE",
+                "PROCESS_BEGINS", "PROCESS_PAUSED", "PROCESS_RESUMED", "PROCESS_ENDED",
+                "MANUAL_RESET_COMPLETED",
+            ],
+        },
+    }
+
+
 PROJECT_ADAPTERS = {
+    "BLOCK_TEST": _load_block_test_adapter,
     "WRC_FLOW": _load_wrc_flow_adapter,
     "KAIAO_FLOW": _load_kaiao_flow_adapter,
     "CONST_FLOW": _load_const_flow_adapter,
@@ -785,6 +833,86 @@ def _read_robot_config(project: str) -> Dict[str, Any]:
 _ROBOT_CONFIG_CRITICAL_KEYS = ("robots", "active_project")
 
 
+_ROBOT_ID_RE = __import__("re").compile(r"^[A-Za-z][A-Za-z0-9_\-]{0,31}$")
+
+
+def _robots_errors(robots: Any) -> List[str]:
+    """机器人表格式校验：编号合法、host 非空、port 是 1-65535 的整数。"""
+    if robots is None:
+        return []
+    if not isinstance(robots, dict):
+        return ["robots 必须是对象（机器人编号 -> 连接信息）"]
+    errors: List[str] = []
+    for rid, rc in robots.items():
+        if isinstance(rid, str) and rid.startswith("_"):
+            continue  # 注释键
+        if not isinstance(rid, str) or not _ROBOT_ID_RE.match(rid):
+            errors.append(f"机器人编号 '{rid}' 不合法：以字母开头，只能含字母/数字/下划线/连字符")
+            continue
+        if not isinstance(rc, dict):
+            errors.append(f"{rid}: 必须是对象")
+            continue
+        if not str(rc.get("host") or "").strip():
+            errors.append(f"{rid}: host 不能为空")
+        try:
+            port = int(str(rc.get("port")).strip())
+            if not 1 <= port <= 65535:
+                raise ValueError
+        except (TypeError, ValueError):
+            errors.append(f"{rid}: port 必须是 1-65535 的整数")
+        if "enabled" in rc and not isinstance(rc["enabled"], bool):
+            errors.append(f"{rid}: enabled 必须是 true/false")
+    return errors
+
+
+def _update_flow_signals(project: str, name: str, action: str,
+                         params: Any = None, builtin: Optional[List[str]] = None) -> Dict[str, Any]:
+    """
+    在 robot_config.flow_signals 里加 / 改 / 删一个外部值，其余配置原样保留。
+    存成 {名字: 示例 params}：params 会出现在「模拟 HTTP 发送」的模板里，也是演练用的默认入参。
+    """
+    name = (name or "").strip()
+    if not name:
+        return {"success": False, "message": "命令名（cmd_type）不能为空"}
+    if action == "add":
+        if len(name) > 64 or any(ch.isspace() or ch in '{}"\\' for ch in name):
+            return {"success": False, "message": "命令名不能含空白、引号、花括号，且不超过 64 个字符"}
+        if name in (builtin or []):
+            return {"success": False, "message": f"{name} 是本项目内置命令，不用添加，直接在下拉框选"}
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            return {"success": False, "message": "params 必须是 JSON 对象"}
+        try:
+            json.dumps(params, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as e:
+            return {"success": False, "message": f"params 不是合法 JSON: {e}"}
+    info = _read_robot_config(project)
+    if not info.get("success"):
+        return {"success": False, "message": info.get("message") or "读取配置失败"}
+    cfg = info.get("config") or {}
+    if not cfg:
+        return {"success": False, "message": "项目 robot_config.json 还不存在或为空，先在「配置文件」里保存一份"}
+    current = get_signal_params(cfg.get("flow_signals"))
+    if action == "add":
+        existed = name in current
+        if existed and current[name] == params:
+            return {"success": True, "message": f"外部值 {name} 已存在", "signals": list(current), "changed": False}
+        current[name] = params
+        verb = "已更新" if existed else "已添加"
+    elif action == "remove":
+        if name not in current:
+            return {"success": False, "message": f"{name} 不是自定义外部值（内置命令不能删除）"}
+        del current[name]
+        verb = "已删除"
+    else:
+        return {"success": False, "message": "action 只能是 add 或 remove"}
+    cfg["flow_signals"] = current
+    path = _write_robot_config(project, cfg)
+    return {"success": True, "path": path, "signals": list(current), "params": current,
+            "changed": True, "message": f"外部值 {name} {verb}"}
+
+
 def _robot_config_sanity_errors(project: str, cfg: Dict[str, Any]) -> List[str]:
     """
     挡住"看起来是误操作"的整份覆盖。
@@ -796,6 +924,7 @@ def _robot_config_sanity_errors(project: str, cfg: Dict[str, Any]) -> List[str]:
     errors: List[str] = []
     if not cfg:
         return ["配置是空的。整份保存会覆盖现有配置，不能传空对象"]
+    errors.extend(_robots_errors(cfg.get("robots")))
     try:
         # _read_robot_config 返回的是给前端的包装结构，真正的配置在 config 里
         old = (_read_robot_config(project) or {}).get("config") or {}
@@ -976,6 +1105,21 @@ def _write_waypoint_config(
     )
 
 
+def _plc_device_options() -> List[str]:
+    """PLC 节点「PLC 设备」下拉。第一项 shiyanshi_s7 表示默认 plc，后面是 plc_devices 里启用的设备。"""
+    from infrastructure.config_loader import load_config
+    cfg = load_config() or {}
+    names = ["shiyanshi_s7"]
+    devices = cfg.get("plc_devices") or {}
+    if isinstance(devices, dict):
+        for name, spec in devices.items():
+            if not isinstance(name, str) or not name or name.startswith("_"):
+                continue
+            if isinstance(spec, dict) and spec.get("enabled") is not False:
+                names.append(name)
+    return names
+
+
 def _read_poses(project: str, adapter: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     按 infrastructure/pose_loader.py 的同一套优先级读点位（外部 > 项目内置）。
@@ -1106,14 +1250,26 @@ def _write_poses(project: str, poses: Dict[str, Any],
     return path
 
 
-def _robot_conn_info(robot_id: str) -> Optional[Dict[str, Any]]:
-    """从合并后的配置里取一台机器人的连接信息。"""
+def _robot_conn_info(robot_id: str, project: str = "") -> Optional[Dict[str, Any]]:
+    """
+    取一台机器人的连接信息。给了 project 就读编辑器正在编辑的那个项目的 robots
+    （下拉框里的编号就来自那里），读不到再用运行时合并后的配置。
+    """
     from infrastructure.config_loader import load_config
-    robots = (load_config() or {}).get("robots") or {}
+    robots: Dict[str, Any] = {}
+    if project:
+        try:
+            robots = ((_read_robot_config(project) or {}).get("config") or {}).get("robots") or {}
+        except Exception:  # noqa: BLE001
+            robots = {}
+    if not robots:
+        robots = (load_config() or {}).get("robots") or {}
     if robot_id and robot_id in robots:
         info = dict(robots[robot_id])
         info["id"] = robot_id
         return info
+    if robot_id:
+        return None   # 明确指定了编号就不能悄悄换成别的机器人
     for rid, rc in robots.items():
         if isinstance(rc, dict) and rc.get("enabled", True):
             info = dict(rc)
@@ -1122,14 +1278,14 @@ def _robot_conn_info(robot_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _with_live_robot(robot_id: str):
+def _with_live_robot(robot_id: str, project: str = ""):
     """
     临时连一台真机。navigation_map=None，避免这次只读位姿时再触发自动 set_map。
     返回 (robot, info, error)；error 非空时 robot 为 None。
     """
     from hardware.robot_controller import RobotController
 
-    info = _robot_conn_info(robot_id)
+    info = _robot_conn_info(robot_id, project)
     if not info:
         return None, None, "未找到机器人配置"
     host = info.get("host")
@@ -1160,10 +1316,10 @@ def _close_live_robot(robot) -> None:
         pass
 
 
-def _live_current_pose(robot_id: str) -> Dict[str, Any]:
+def _live_current_pose(robot_id: str, project: str = "") -> Dict[str, Any]:
     from hardware.navigation_utils import get_robot_odom
 
-    robot, info, err = _with_live_robot(robot_id)
+    robot, info, err = _with_live_robot(robot_id, project)
     if err:
         return {"success": False, "message": err}
     try:
@@ -1303,14 +1459,32 @@ def _node_types_with_dynamic_options(project: str, adapter: Dict[str, Any]) -> D
     for name in (adapter.get("hidden_node_types") or []):
         schemas.pop(name, None)
 
+    try:
+        project_cfg = (_read_robot_config(project) or {}).get("config") or {}
+    except Exception:  # noqa: BLE001
+        project_cfg = {}
+    cfg_robots = project_cfg.get("robots")
+    robot_choices = (
+        [rid for rid in cfg_robots if isinstance(rid, str) and not rid.startswith("_")]
+        if isinstance(cfg_robots, dict) and cfg_robots else list(adapter.get("robot_options") or [])
+    )
+
     option_sources = {
         "poses": sorted((_read_poses(project, adapter).get("poses") or {}).keys()),
         "steps": list(adapter.get("step_options") or []),
-        "robots": list(adapter.get("robot_options") or []),
-        "services": list(adapter.get("service_options") or []),
-        "commands": list(adapter.get("command_options") or []),
+        "robots": robot_choices,
+        # 机器人 / Service 通道 / 外部值：所有项目通用，优先读本项目 robot_config 里的配置，
+        # 没配才用 adapter 里的内置清单。编辑器里保存配置后下拉框立即刷新。
+        "services": list(build_services(
+            project_cfg.get("flow_services"),
+            {a: f"/{a}" for a in (adapter.get("service_options") or [])},
+        )),
+        # 外部值：项目内置命令 + robot_config.flow_signals（编辑器里「＋添加外部值」写入）
+        "commands": merge_signal_options(adapter.get("command_options") or [], project_cfg.get("flow_signals")),
         # 「调用子流程」的可选项：本项目已有的流程图，省得手敲 flow_id 敲错
         "flows": sorted(_flow_ids(adapter)),
+        # 留空和 shiyanshi_s7 都是默认 plc。其余名字来自 plc_devices。
+        "plc_devices": _plc_device_options(),
     }
 
     for schema in schemas.values():
@@ -1324,11 +1498,19 @@ def _node_types_with_dynamic_options(project: str, adapter: Dict[str, Any]) -> D
 
     dryrun_defaults = dict(getattr(adapter.get("dryrun_adapter"), "DEFAULT_DRYRUN_SIGNALS", None) or {})
     wait_schema = schemas.get("wait_for_command")
-    if wait_schema and dryrun_defaults:
+    if wait_schema:
         for field in wait_schema.get("fields") or []:
-            if field.get("name") == "event_name":
-                field["option_defaults"] = copy.deepcopy(dryrun_defaults)
-                break
+            if field.get("name") != "event_name":
+                continue
+            # 前端据此判断哪些选项是用户自己加的（只有这些能改、能删），
+            # 并在切换到它时带出添加时填的 params。
+            custom_params = get_signal_params(project_cfg.get("flow_signals"))
+            field["custom_options"] = list(custom_params)
+            merged_defaults = copy.deepcopy(dryrun_defaults)
+            merged_defaults.update(copy.deepcopy(custom_params))
+            if merged_defaults:
+                field["option_defaults"] = merged_defaults
+            break
     return schemas
 
 
@@ -1434,7 +1616,33 @@ def _forward_raw_command(command: Dict[str, Any], timeout: float = 10.0) -> Dict
     return _forward_payload(payload, timeout=timeout)
 
 
-def _run_control_payload(adapter: Dict[str, Any]) -> Dict[str, Any]:
+def _project_signal_params(project: str) -> Dict[str, Dict[str, Any]]:
+    try:
+        cfg = (_read_robot_config(project) or {}).get("config") or {}
+    except Exception:  # noqa: BLE001
+        cfg = {}
+    return get_signal_params(cfg.get("flow_signals"))
+
+
+def _extra_allowed_commands(project: str, rc: Dict[str, Any]) -> List[str]:
+    """项目开放了模拟发送时，自定义外部值（flow_signals）和通用 FLOW_SIGNAL 也能发。"""
+    if not (rc.get("allowed_commands") or []):
+        return []
+    return ["FLOW_SIGNAL"] + list(_project_signal_params(project))
+
+
+def _extra_command_templates(project: str, rc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """每个自定义外部值在「模拟 HTTP 发送」里自动有一个模板，params 用添加时填的内容。"""
+    if not (rc.get("allowed_commands") or []):
+        return []
+    return [
+        {"label": f"{name}（自定义外部值）",
+         "command": {"cmd_id": f"{name}_001", "cmd_type": name, "params": params, "extra": {}}}
+        for name, params in _project_signal_params(project).items()
+    ]
+
+
+def _run_control_payload(adapter: Dict[str, Any], project: str = "") -> Dict[str, Any]:
     rc = adapter.get("run_control") or {}
     templates: List[Dict[str, Any]] = []
     repo_root = os.path.normpath(_REPO_ROOT)
@@ -1469,8 +1677,9 @@ def _run_control_payload(adapter: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "hint": rc.get("hint") or "",
         "buttons": rc.get("buttons") or [],
-        "command_templates": templates,
-        "allowed_commands": list(rc.get("allowed_commands") or []),
+        "command_templates": templates + _extra_command_templates(project, rc),
+        "allowed_commands": list(dict.fromkeys(
+            list(rc.get("allowed_commands") or []) + _extra_allowed_commands(project, rc))),
         "config_active_project": runtime_project,
     }
 
@@ -2368,6 +2577,8 @@ _PERM_POST = {
     "poses": Perm.EDIT_POSES,
     "current-pose": Perm.EDIT_POSES,       # 把机器人当前位姿写成点位
     "robot-config": Perm.EDIT_ROBOT_CONFIG,
+    "robots": Perm.EDIT_ROBOT_CONFIG,      # 机器人增删（只改 robots 段）
+    "flow-signals": Perm.EDIT_FLOW,        # 给「等待外部命令」下拉框加/删外部值
     "control": Perm.RUN_CONTROL,           # 启停真实调度：使用者也可以
 }
 
@@ -2376,7 +2587,9 @@ def _post_action_key(parts: List[str]) -> Optional[str]:
     """把 /api/projects/<p>/... 的 POST 路径归一成 _PERM_POST 的键。"""
     if len(parts) == 2:
         return {"import": "import", "poses": "poses",
-                "robot-config": "robot-config"}.get(parts[1])
+                "robot-config": "robot-config",
+                "flow-signals": "flow-signals",
+                "robots": "robots"}.get(parts[1])
     if len(parts) == 3:
         if parts[1] == "flows":
             return "flow-save"
@@ -2399,6 +2612,103 @@ def _get_action_key(parts: List[str]) -> Optional[str]:
         if parts[1] == "poses" and parts[2] == "current":
             return "current-pose"
     return None
+
+
+def _assistant_endpoint(cfg: Dict[str, Any]) -> str:
+    host = str(cfg.get("listen_host") or "127.0.0.1")
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1"
+    return f"http://{host}:{int(cfg.get('listen_port') or 8100)}"
+
+
+def _assistant_reachable(cfg: Dict[str, Any]) -> bool:
+    if not cfg.get("enabled"):
+        return False
+    host = str(cfg.get("listen_host") or "127.0.0.1")
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1"
+    port = int(cfg.get("listen_port") or 8100)
+    try:
+        with socket.create_connection((host, port), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
+def _assistant_status() -> Dict[str, Any]:
+    from flow_assistant.config import load_assistant_config, public_status
+    cfg = load_assistant_config()
+    return public_status(cfg, _assistant_reachable(cfg))
+
+
+def _assistant_settings_get(principal: Any) -> Dict[str, Any]:
+    """配置窗口的内容。不是维护者时不返回接口地址和模型，密钥在任何情况下都不返回。"""
+    if principal.role != Role.MAINTAINER:
+        return {
+            "success": True,
+            "can_edit": False,
+            "message": "只有维护者能查看和修改助手的接口配置。",
+        }
+    from flow_assistant.config import settings_for_editor
+    data = settings_for_editor()
+    data["can_edit"] = True
+    return data
+
+
+def _assistant_settings_save(body: Dict[str, Any], principal: Any) -> Tuple[Dict[str, Any], int]:
+    if principal.role != Role.MAINTAINER:
+        return {"success": False, "message": "只有维护者能改助手的接口配置。"}, 403
+    from flow_assistant.config import apply_editor_settings
+    try:
+        data = apply_editor_settings(body)
+    except ValueError as exc:
+        return {"success": False, "message": str(exc)}, 400
+    except OSError as exc:
+        return {"success": False, "message": f"配置没有写入：{exc}"}, 500
+    data["can_edit"] = True
+    logger.info(_LOG, "助手接口配置已更新")
+    return data, 200
+
+
+def _assistant_answer(body: Dict[str, Any], token: str) -> Dict[str, Any]:
+    """把用户对选择题的回答转给助手进程。令牌原样带过去，助手核对它与开启这一轮的是同一个人。"""
+    from flow_assistant.config import load_assistant_config
+    cfg = load_assistant_config()
+    if not cfg.get("enabled"):
+        return {"success": False, "message": "助手没启用"}
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Auth-Token"] = token
+    req = urllib.request.Request(
+        _assistant_endpoint(cfg) + "/answer",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        return {"success": False, "message": f"助手没有响应: {exc}"}
+
+
+def _assistant_cancel(body: Dict[str, Any]) -> Dict[str, Any]:
+    from flow_assistant.config import load_assistant_config
+    cfg = load_assistant_config()
+    if not cfg.get("enabled"):
+        return {"success": False, "message": "助手没启用"}
+    payload = json.dumps({"session_id": body.get("session_id") or ""}).encode("utf-8")
+    req = urllib.request.Request(
+        _assistant_endpoint(cfg) + "/cancel",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        return {"success": False, "message": f"助手没有响应: {exc}"}
 
 
 class FlowAPIHandler(BaseHTTPRequestHandler):
@@ -2483,6 +2793,52 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
             self.wfile.write(line)
             self.wfile.flush()
 
+    def _proxy_assistant_chat(self, body: Dict[str, Any]) -> None:
+        """把对话原样转给本机助手进程，密钥不到这里。"""
+        from flow_assistant.config import load_assistant_config
+        cfg = load_assistant_config()
+        if not cfg.get("enabled"):
+            self._send_json({
+                "success": False,
+                "message": "助手没启用。维护者要在 infrastructure/assistant_config.json 里打开。",
+            }, 404)
+            return
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Accept": "application/x-ndjson"}
+        token = self.headers.get("X-Auth-Token") or ""
+        if token:
+            headers["X-Auth-Token"] = token
+        req = urllib.request.Request(
+            _assistant_endpoint(cfg) + "/chat",
+            data=payload,
+            headers=headers,
+            method="POST",
+        )
+        timeout = float(cfg.get("request_timeout_seconds") or 120) + 30
+        try:
+            upstream = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            try:
+                message = json.loads(detail).get("message") or detail
+            except json.JSONDecodeError:
+                message = detail or str(exc)
+            self._send_json({"success": False, "message": message}, exc.code)
+            return
+        except (urllib.error.URLError, TimeoutError) as exc:
+            self._send_json({"success": False, "message": f"助手服务没开: {exc}"}, 503)
+            return
+        self._begin_ndjson()
+        try:
+            while True:
+                line = upstream.readline()
+                if not line:
+                    break
+                self.wfile.write(line if line.endswith(b"\n") else line + b"\n")
+                self.wfile.flush()
+        finally:
+            upstream.close()
+
     def _send_static(self, rel_path: str):
         rel_path = rel_path.lstrip("/") or "index.html"
         abs_path = os.path.normpath(os.path.join(_EDITOR_STATIC_DIR, rel_path))
@@ -2540,7 +2896,7 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
-            robot_id = (qs.get("robot_id") or ["robot_a"])[0]
+            robot_id = (qs.get("robot_id") or [""])[0]
 
             # 身份查询：前端据此显示当前角色、隐藏没权限的按钮。任何人可访问
             if path == "/api/auth/whoami":
@@ -2562,6 +2918,12 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
                     "projects": list(PROJECT_ADAPTERS.keys()),
                     "active_project": get_active_project() or "",
                 })
+
+            if path == "/api/assistant/status":
+                return self._send_json(_assistant_status())
+
+            if path == "/api/assistant/settings":
+                return self._send_json(_assistant_settings_get(self._principal()))
 
             if path == "/api/console":
                 if not self._require(_PERM_GET["console"]):
@@ -2611,13 +2973,13 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
                     })
 
                 if self._is_current_pose_path(parts):
-                    return self._send_json(_live_current_pose(robot_id))
+                    return self._send_json(_live_current_pose(robot_id, project))
 
                 # 真实流程的运行状态：直接向命令端口查 GET_TASK_STATE
                 if len(parts) == 2 and parts[1] == "run-control":
                     return self._send_json({
                         "success": True,
-                        **_run_control_payload(adapter),
+                        **_run_control_payload(adapter, project),
                     })
 
                 if len(parts) == 2 and parts[1] == "runtime-state":
@@ -2725,6 +3087,30 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
                     "message": "已请求停止演练" if cancelled else "当前没有正在进行的演练",
                 })
 
+            if path == "/api/assistant/status":
+                return self._send_json(_assistant_status())
+
+            if path == "/api/assistant/settings":
+                body = self._read_json_body()
+                payload, status = _assistant_settings_save(
+                    body if isinstance(body, dict) else {}, self._principal(),
+                )
+                return self._send_json(payload, status)
+
+            if path == "/api/assistant/cancel":
+                body = self._read_json_body()
+                return self._send_json(_assistant_cancel(body if isinstance(body, dict) else {}))
+
+            if path == "/api/assistant/answer":
+                body = self._read_json_body()
+                return self._send_json(_assistant_answer(
+                    body if isinstance(body, dict) else {}, self.headers.get("X-Auth-Token") or "",
+                ))
+
+            if path == "/api/assistant/chat":
+                body = self._read_json_body()
+                return self._proxy_assistant_chat(body if isinstance(body, dict) else {})
+
             if not path.startswith("/api/projects/"):
                 return self._send_json({"success": False, "message": f"Not Found: {path}"}, 404)
 
@@ -2783,11 +3169,22 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
                     proposal = body.get("proposal") if isinstance(body.get("proposal"), dict) else {}
                     if body.get("apply"):
                         result = apply_one(graph if isinstance(graph, dict) else {}, body.get("op") or {})
+                        if result["ok"] and body.get("session_id"):
+                            # 助手提案被用户接受：谁、哪条、助手会话号，和助手侧的提案记录用会话号对上。
+                            who = self._principal()
+                            op_view = body.get("op") or {}
+                            logger.info(
+                                "ASSISTANT_AUDIT",
+                                f"接受提案 用户={who.name or '匿名'}({who.role}) 流程={parts[2]} "
+                                f"会话={str(body.get('session_id'))[:40]} 操作={op_view.get('op')} "
+                                f"块={op_view.get('id') or op_view.get('source')} 待核对={len(result.get('gaps') or [])}",
+                            )
                         return self._send_json({
                             "success": result["ok"],
                             "message": result["error"],
                             "graph": result["graph"],
                             "subflows": result["subflows"],
+                            "gaps": result.get("gaps") or [],
                         }, 200 if result["ok"] else 400)
                     preview = preview_proposal(
                         graph if isinstance(graph, dict) else {},
@@ -2802,6 +3199,8 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
                         "marks": preview["marks"],
                         "subflows": preview["subflows"],
                         "review_items": preview["review_items"],
+                        "ops": preview["ops"],
+                        "gaps": preview["gaps"],
                     }, 200 if preview["ok"] else 400)
 
                 if len(parts) == 4 and parts[3] == "dryrun":
@@ -2853,8 +3252,8 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
                 qs = parse_qs(parsed.query)
                 rid = ((body.get("robot_id") if isinstance(body, dict) else None)
                        or (qs.get("robot_id") or [None])[0]
-                       or "robot_a")
-                return self._send_json(_live_current_pose(rid))
+                       or "")
+                return self._send_json(_live_current_pose(rid, project))
 
             if len(parts) == 2 and parts[1] == "poses":
                 body = self._read_json_body()
@@ -2874,6 +3273,39 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
                     "message": ("点位已保存。注意：正在运行的主程序仍在用启动时加载的旧点位，"
                                 "需要发送 RESET_SYSTEM 命令或重启主程序后才会生效。"),
                 })
+
+            if len(parts) == 2 and parts[1] == "robots":
+                body = self._read_json_body()
+                robots = body.get("robots")
+                if not isinstance(robots, dict):
+                    return self._send_json({"success": False, "message": "robots 必须是对象"}, 400)
+                errors = _robots_errors(robots)
+                if errors:
+                    return self._send_json(
+                        {"success": False, "message": "机器人配置校验未通过，未保存", "errors": errors}, 400)
+                info = _read_robot_config(project)
+                if not info.get("success"):
+                    return self._send_json({"success": False, "message": info.get("message") or "读取配置失败"}, 400)
+                cfg = info.get("config") or {}
+                if not cfg:
+                    return self._send_json(
+                        {"success": False, "message": "项目 robot_config.json 还不存在或为空，先在「配置文件」里保存一份"}, 400)
+                cfg["robots"] = robots
+                saved_path = _write_robot_config(project, cfg)
+                who = self._principal()
+                logger.info(_LOG, f"[{project}] 机器人表由 {who.name or '匿名'}({who.role}) 保存，共 {len([k for k in robots if not k.startswith('_')])} 台")
+                return self._send_json({
+                    "success": True, "path": saved_path,
+                    "message": "机器人已保存。运行中的主程序需「重置系统」或重启后才会用新配置。",
+                })
+
+            if len(parts) == 2 and parts[1] == "flow-signals":
+                body = self._read_json_body()
+                res = _update_flow_signals(
+                    project, body.get("name"), body.get("action") or "add",
+                    params=body.get("params"), builtin=list(adapter.get("command_options") or []),
+                )
+                return self._send_json(res, 200 if res.get("success") else 400)
 
             if len(parts) == 2 and parts[1] == "robot-config":
                 body = self._read_json_body()
@@ -2923,6 +3355,7 @@ class FlowAPIHandler(BaseHTTPRequestHandler):
 
                 if action == "send":
                     allowed = set(rc.get("allowed_commands") or [])
+                    allowed.update(_extra_allowed_commands(project, rc))
                     if not allowed:
                         return self._send_json(
                             {"success": False,

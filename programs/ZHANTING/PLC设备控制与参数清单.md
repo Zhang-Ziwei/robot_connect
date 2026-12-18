@@ -1,18 +1,19 @@
 # PLC 设备控制与参数清单
 
-按设备分类。同一套「PLC 读取 / 写入 / 等待状态 / 指令握手」给下面每台设备用，节点上的「PLC 设备」决定连哪一台。留空表示该项目配置里的默认 `plc`。
+按设备分类。同一套「PLC 读取 / 写入 / 等待状态 / 指令握手」给下面每台设备用，节点上的「PLC 设备」决定连哪一台。留空和 `shiyanshi_s7` 都是默认 `plc`（通讯 DB 的 S7 地址）。`shiyanshi_modbus` 用原来的 Modbus 点号，本机当服务器。
 
 演练不访问这些设备。读取节点填了「演练返回值」时，演练用那个值。
 
 | 设备 | 应用项目 | 用在哪些流程 | 图上填写 | 配置 |
 |---|---|---|---|---|
-| 展厅右侧机台 | ZHANTING | `zhanting_main`；`zhanting_dual` 的右侧子流程 `zhanting_right` | 留空 | `programs/ZHANTING/robot_config.json` 的 `plc` |
+| 展厅右侧机台 S7 | ZHANTING | `zhanting_main`；`zhanting_dual` 的右侧子流程 `zhanting_right` | 留空或 `shiyanshi_s7` | `programs/ZHANTING/robot_config.json` 的 `plc` |
+| 展厅 Modbus 服务端 | ZHANTING | 同一批点名，改选设备即可 | `shiyanshi_modbus` | 同文件 `plc_devices.shiyanshi_modbus` |
 | 全自动定容仪 | ZHANTING | `zhanting_dual` 左侧：`zhanting_iso_start`、`zhanting_iso_reset`、`zhanting_unload_ready` | `iso` | 同文件 `plc_devices.iso` |
 | 颜色滴定仪 | ZHANTING | `zhanting_dual` 左侧：`zhanting_titration_start`、`zhanting_titration_reset`、`zhanting_unload_ready` | `titration` | 同文件 `plc_devices.titration` |
 | 新乡检测模块 | XINXIANG | `xinxiang_main` | 留空 | `programs/XINXIANG/robot_config.json` 的 `plc` |
 | 检定系统可选寄存器 | CONST_FLOW | 未作为图形 PLC 点表使用。检定指令走 MQTT | 留空 | `programs/CONST_FLOW/robot_config.json` 的 `plc`，当前 `enabled` 为 false |
 
-点名只在该设备自己的 `points` 里找。S7 的真实位置是 `db` / `byte` / `bit`，点表里的 40000、0 不参与寻址。Modbus 的 `address` 就是寄存器号。
+点名只在该设备自己的 `points` 里找。S7 的真实位置是 `db` / `byte` / `bit`，点表里的 40000、0 不参与寻址。Modbus 的 `address` 是该区域里的偏移：INT 用保持寄存器，40002 写成 2；BOOL 用线圈。
 
 ## 展厅右侧机台
 
@@ -21,7 +22,7 @@
 - 地址：`192.168.0.40:102`，DB2，`rack=0`，`slot=1`
 - 本设备用到的功能块：PLC 读取（二维码）、PLC 指令握手（开盖、关盖、检测）
 
-DB2 两段：机器人写给 PLC 的 9 个 BOOL 在 0.0～1.0；PLC 给机器人的 19 个 INT 从字节 2 起，每个点两个字节。9 个输出挤在两个字节里，置位只改自己那一位。
+通讯_DB（DB2）里，PLC 给调度的 INT 从字节 0 起：检测模块状态在 4.0，设备状态显示在 8.0，分析检测流程在 12.0。调度写给 PLC 的 BOOL 从字节 28 起，位序见下面的线圈表。置位只改自己那一位。开盖、关盖不在这 16 位里。
 
 二维码 `qr_1`～`qr_10` 必须用一次「PLC 读取」、连续点数 10，存进 `qr_codes`。逐点读会拼出新旧混合的码。
 
@@ -39,6 +40,33 @@ DB2 两段：机器人写给 PLC 的 9 个 BOOL 在 0.0～1.0；PLC 给机器人
 | 检测取料完成 | `detect_finish` | `detect_state` | 5 | 1 |
 
 `device_reset` 只作为可选写入点，开始和结束都不会自动发。
+
+### Modbus 线圈位置（`shiyanshi_modbus`）
+
+BOOL 走线圈，INT 走保持寄存器，两套偏移互不相干。线圈从通讯 DB 的 28.0 起，按 TIA 里的先后顺序编号，第 1 位是线圈 0。检测放料移位是第 5 位，线圈 4，不是线圈 0。
+
+| 第几位 | 线圈 | DB 位 | 名称 | 配置点名 |
+|---:|---:|---|---|---|
+| 1 | 0 | 28.0 | 预留1 | 无 |
+| 2 | 1 | 28.1 | 预留2 | 无 |
+| 3 | 2 | 28.2 | 预留3 | 无 |
+| 4 | 3 | 28.3 | 预留4 | 无 |
+| 5 | 4 | 28.4 | 检测模块放料移位 | `detect_dispense` |
+| 6 | 5 | 28.5 | 检测模块启动 | `detect_start` |
+| 7 | 6 | 28.6 | 检测模块取料移位 | `detect_pick` |
+| 8 | 7 | 28.7 | 检测模块取料完成 | `detect_finish` |
+| 9 | 8 | 29.0 | 预留5 | 无 |
+| 10 | 9 | 29.1 | 预留6 | 无 |
+| 11 | 10 | 29.2 | 设备复位 | `device_reset` |
+| 12 | 11 | 29.3 | 预留7 | 无 |
+| 13 | 12 | 29.4 | 预留8 | 无 |
+| 14 | 13 | 29.5 | 预留9 | 无 |
+| 15 | 14 | 29.6 | 预留10 | 无 |
+| 16 | 15 | 29.7 | 预留11 | 无 |
+
+开盖、关盖不在这 16 位里。`open_start`、`open_finish`、`close_start`、`close_finish` 目前放在线圈 16 到 19，避免和检测这四位重叠。
+
+保持寄存器同样从 0 起数：对方画面上的 40000 是偏移 0，40002 是偏移 2（`detect_state`）。
 
 ## 全自动定容仪
 

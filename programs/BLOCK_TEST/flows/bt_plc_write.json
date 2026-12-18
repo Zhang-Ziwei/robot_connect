@@ -1,0 +1,51 @@
+{
+  "id": "bt_plc_write",
+  "name": "PLC 写入",
+  "description": "功能块单测，不是项目业务流程。",
+  "version": 1,
+  "enabled": false,
+  "start": "w",
+  "context_vars": {},
+  "layout": {
+    "direction": "TB"
+  },
+  "nodes": [
+    {
+      "id": "w",
+      "type": "plc_write",
+      "label": "w",
+      "params": {
+        "point": "cmd",
+        "value": true
+      },
+      "x": 40,
+      "y": 40
+    },
+    {
+      "id": "show",
+      "type": "send_http",
+      "label": "发送 HTTP 指令",
+      "params": {
+        "method": "POST",
+        "headers": {},
+        "body": {
+          "last_plc_point": "{{last_plc_point}}"
+        },
+        "timeout": 30,
+        "response_mode": "completed",
+        "url": "http://127.0.0.1:18200/hook",
+        "success_field": "ok",
+        "success_value": true
+      },
+      "x": 40,
+      "y": 170
+    }
+  ],
+  "edges": [
+    {
+      "source": "w",
+      "target": "show",
+      "when": "default"
+    }
+  ]
+}

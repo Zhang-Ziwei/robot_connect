@@ -8,6 +8,7 @@ import threading
 from typing import Any, Callable, Dict, Optional
 
 from core.flow_engine import FlowContext, FlowNode
+from core.flow_options import DEFAULT_SERVICE_ALIAS, get_flow_services, resolve_service_path
 from hardware.navigation_utils import build_navigation_goal, is_robot_at_pose, send_navigation_action
 from hardware.task_utils import send_task_action
 from infrastructure.error_logger import get_error_logger
@@ -121,12 +122,17 @@ def build_robot_handlers(
             dryrun = bool(ctx.extra.get("dryrun"))
             if dryrun:
                 timeout = min(timeout, 15.0)
-            service = params.get("service") or "robot_task"
+            service = params.get("service") or DEFAULT_SERVICE_ALIAS
             if call_type == "service":
-                if service == "robot_task":
-                    service = "/robot_task"
-                if not isinstance(service, str) or not service.startswith("/") or "{{" in service:
-                    raise ValueError("service 必须是 robot_task 或完整 ROS service 路径")
+                if not isinstance(service, str) or "{{" in service:
+                    raise ValueError("service 必须是已配置的 Service 通道名或完整 ROS service 路径")
+                path = resolve_service_path(service)
+                if path is None:
+                    raise ValueError(
+                        f"Service 通道 '{service}' 未配置，可用：{list(get_flow_services())}"
+                        "（robot_config.json 的 flow_services）"
+                    )
+                service = path
             robot = resolve_robot(params, ctx)
             if stopped(ctx):
                 return False
